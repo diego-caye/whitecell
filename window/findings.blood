@@ -191,7 +191,7 @@ priv fn results(s: State, mut v: ui.View<Msg>) {
             push(mut v, "again", "Check again", if s.hunt.unjudged().len() > 0 { .Quiet } else { .Plain }, !s.busy(), .Repeat)
             if s.hunt.groups.len() > 0 { push(mut v, "save", "Save report", .Plain, !s.busy(), .Save) }
             if s.task is .Ask { push(mut v, "stop", "Cancel question", .Plain, true, .Stop) }
-            else if s.hunt.unjudged().len() > 0 { push(mut v, "ask", "Ask Claude", .Main, !s.busy(), .Go(.Send)) }
+            else if s.hunt.unjudged().len() > 0 { push(mut v, "ask", "Ask Claude", if s.hunt.to_cure() > 0 { .Main } else { .Quiet }, !s.busy(), .Go(.Send)) }
         }
     }
     if s.task is .Ask { say(mut v, "wait", "Claude is reading them. The answer can take a couple of minutes.", 13.0, ui.FACE_SEMIBOLD, ink()) }

@@ -12,6 +12,9 @@ pub enum Task { Idle, Folder, Hunt, Look, SignIn, Test, SaveKey, Ask }
 @derive(Copy, Eq, Show)
 pub enum Screen { Findings, Claude, Send, Connect }
 
+@derive(Copy, Eq, Show)
+pub enum Mood { Bad, Plain, Good }
+
 /// The three things typed out of sight.
 @derive(Copy, Eq, Show)
 pub enum Secret { Key, Password, Again }
@@ -72,9 +75,9 @@ pub struct State {
     /// Whether what to check is being chosen, instead of looking at results.
     pub choosing: bool = true
     pub typed: str = ""
-    /// Something to tell, and whether it is good news.
+    /// Something to tell, and what kind of news it is.
     pub notice: str = ""
-    pub notice_ok: bool = false
+    pub mood: Mood = .Bad
     /// When the check-up on show was done, if it is an earlier one.
     pub when: str = ""
     /// Whether to start as soon as the window is open, because the places came with the program.

@@ -34,7 +34,7 @@ priv fn save(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std
     } catch { std.sys.IoError { .. } => false }
     if ok {
         s.notice = "Report saved in $path"
-        s.notice_ok = true
+        s.mood = .Good
         whitecell.adapters.reveal(path)
     } else { s.notice = "The report could not be saved in $dir" }
 }
@@ -55,7 +55,7 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
     let quiet = msg is .Tick || msg is .Look
     if !quiet {
         s.notice = ""
-        s.notice_ok = false
+        s.mood = .Bad
     }
     if !quiet && !(msg is .Forget) { s.forgetting = false }
     let before = s.serial
@@ -88,10 +88,14 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             if task is .Hunt {
                 end_hunt(mut s)
                 s.notice = "Stopped. The results are incomplete."
+                s.mood = .Plain
             } else if task is .SignIn || task is .Test || task is .SaveKey {
                 s.told = "Cancelled."
                 s.told_ok = true
-            } else if task is .Ask { s.notice = "Cancelled. Claude may already have received the text." }
+            } else if task is .Ask {
+                s.notice = "Cancelled. Claude may already have received the text."
+                s.mood = .Plain
+            }
         }
         .Tick => {
             if tick(mut s) { cmds.after(std.time.millis(PACE_MS), .Tick) }

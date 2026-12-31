@@ -163,7 +163,7 @@ priv fn risk_in(t: [u8], kind: str) -> Option<Owner> {
     if builds_query(t, kind) && !any(t, ["sql`", "sql<", "sql.raw`", "gql`"]) { return .Some(.BuiltQuery) }
 
     if any(t, ["pickle.loads(", "yaml.unsafe_load(", "unserialize($$", "new binaryformatter("]) { return .Some(.UnsafeLoad) }
-    if kind == "py" && has(t, "yaml.load(") && !has(t, "loader") { return .Some(.UnsafeLoad) }
+    if kind == "py" && has(t, "yaml.load(") && (!has(t, "loader") || any(t, ["=yaml.loader", "=loader", "unsafeloader"])) { return .Some(.UnsafeLoad) }
     if any(t, ["md5(", "sha1(", "hashlib.md5", "hashlib.sha1", "createhash('md5')", "createhash(\"md5\")", "createhash('sha1')", "createhash(\"sha1\")"]) && any(t, ["passw", "pwd", "contrase"]) { return .Some(.WeakHash) }
     if any(t, ["\"verify_signature\": false", "'verify_signature': false", "algorithms: [\"none\"]", "algorithms: ['none']", "algorithms=[\"none\"]", "algorithms=['none']"]) { return .Some(.UnsignedPass) }
 

@@ -63,7 +63,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         rail(s, mut v)
         v.col("main", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: 32.0, top: TOP, right: 28.0, bottom: 20.0 } }) { mut v =>
             if s.notice != "" {
-                say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, if s.notice_ok { well() } else { blood() })
+                say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, match s.mood { .Good => well(), .Plain => ink(), .Bad => blood() })
                 v.describe_live_polite()
             }
             match s.screen {

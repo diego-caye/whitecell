@@ -34,6 +34,7 @@ test "text from outside that ends up as an order is found" {
     assert seen("js", "db.query(`DELETE FROM carts WHERE id = $${id}`)") == Option<Owner>.Some(.BuiltQuery)
     assert seen("py", "data = pickle.loads(body)") == Option<Owner>.Some(.UnsafeLoad)
     assert seen("py", "cfg = yaml.load(f)") == Option<Owner>.Some(.UnsafeLoad)
+    assert seen("py", "cfg = yaml.load(f, Loader=yaml.Loader)") == Option<Owner>.Some(.UnsafeLoad)
     assert seen("php", "$$hash = md5($$password);") == Option<Owner>.Some(.WeakHash)
 }
 
