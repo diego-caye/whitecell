@@ -35,15 +35,30 @@ pub fn decode<T: std.Json>(line: str) -> Option<T> {
     try { Option<T>.Some(std.json.decode<T>(text)?) } catch { std.json.Bad { .. } => .None }
 }
 
-/// Runs one of the program's PowerShell scripts and leaves what it printed in `out`.
-pub fn run_script(script: str, args: Vec<str>, out: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+/// The longest a script may take: a person can be signing in.
+priv const LONGEST_SCRIPT: u64 = 900
+
+/// Runs one of the program's PowerShell scripts, which reads this program's standard input, and leaves what
+/// it printed in `out`. Stops it if the program it works for, `parent`, is gone.
+pub fn run_script(script: str, args: Vec<str>, out: str, parent: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
     let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
     let cmd = std.sys.command("$root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
     cmd.args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", join(join(home(), "scripts"), script)]
     for a in args { cmd.args.push(a.clone()) }
-    cmd.timeout_ns = 900 * SECOND
-    let ran = std.sys.Process.run_status(cmd)?
-    let text = ran.stdout.clone()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let said = std.bytes.Bytes.new()
+    let began = std.sys.Clock.now()
+    loop {
+        if ((try std.sys.IoChild.read_stdout_within(mut child, mut said, SECOND)).ok() ?? 0) > 0u64 { continue }
+        if ((try std.sys.IoChild.wait_within(mut child, SECOND / 5)).ok() ?? .None) is .Some(_) { break }
+        if std.sys.Clock.now() - began > LONGEST_SCRIPT * SECOND || (try std.sys.Process.kill(parent, 0)).ok() is .None {
+            std.sys.IoChild.abort(move child)
+            return
+        }
+    }
+    while ((try std.sys.IoChild.read_stdout_within(mut child, mut said, SECOND / 10)).ok() ?? 0) > 0u64 {}
+    let _ = std.sys.IoChild.close_exit(move child)?
+    let text = std.text.from_utf8_lossy(said)
     text.push("\n")
     // Written under another name first, so the window never reads half an answer.
     std.sys.write_text("$out.part", text)?

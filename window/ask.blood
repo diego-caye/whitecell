@@ -1,0 +1,230 @@
+/// The screens about Claude and other AIs: how to ask, what will be sent and how another AI can use WhiteCell.
+namespace whitecell_window
+
+priv const CODE_PAGE: str = "https://code.claude.com/docs/en/setup"
+
+/// A choice of one among a few, as a row.
+priv fn option_row(mut v: ui.View<Msg>, key: str, name: str, about: str, on: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 14.0, pad: ui.Insets.xy(16.0, 13.0), bg: .Some(if on { paper() } else { wash() }), hover_bg: .Some(paper())
+        border_w: if on { 2.0 } else { 1.0 }, border: .Some(if on { ink() } else { line() })
+    })
+    v.col(key, ui.Box { gap: 3.0, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.describe_radio(on)
+        v.describe_label(name)
+        say(mut v, "n", name, 15.0, HEAD, ink())
+        say(mut v, "a", about, 12.5, ui.FACE_REGULAR, soft())
+    }
+}
+
+priv fn models(s: State, names: Vec<str>, mut v: ui.View<Msg>) {
+    v.col("models", ui.Box { gap: 6.0 }) { mut v =>
+        say(mut v, "t", "Model", 14.0, HEAD, ink())
+        let per: u64 = 3
+        for r in 0..(names.len() + per - 1) / per {
+            v.row_ix(r, ui.Box { gap: 6.0 }) { mut v =>
+                for i in r * per..(r + 1) * per {
+                    if i >= names.len() { break }
+                    let on = names[i] == s.choice.model()
+                    let st = v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), radius: 15.0, pad: ui.Insets.xy(14.0, 6.5)
+                        bg: .Some(if on { ink() } else { tray() }), hover_bg: .Some(if on { ink() } else { line() }), color: .Some(if on { paper() } else { ink() })
+                    })
+                    v.button_box(names[i], names[i], .Hug, .Fixed { pt: 30.0 }, st, .Model { name: names[i].clone() })
+                }
+            }
+        }
+    }
+}
+
+priv fn hours(at: i64) -> str {
+    let left = at
+    let h = left / 3600
+    if left <= 0 { return "It has started again since." }
+    if h >= 48 { return "Starts again in ${h / 24} days." }
+    if h >= 1 { return "Starts again in $h h ${left % 3600 / 60} min." }
+    "Starts again in ${left / 60 + 1} minutes."
+}
+
+/// How much of the plan is used, as Claude Code said the last time it answered.
+priv fn limits(s: State, mut v: ui.View<Msg>) {
+    v.col("limits", ui.Box { gap: 10.0 }) { mut v =>
+        say(mut v, "t", "How much of your plan is used", 14.0, HEAD, ink())
+        if s.choice.limits.len() == 0 {
+            say(mut v, "none", "Claude Code says it with each answer. Press Test it to see it now.", 12.5, ui.FACE_REGULAR, soft())
+            return
+        }
+        for i in 0..s.choice.limits.len() {
+            let used = s.choice.limits[i].used
+            let gone = s.choice.limits[i].resets <= s.now
+            v.col_ix(i, ui.Box { gap: 5.0 }) { mut v =>
+                v.row("w", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.row("n", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => tag(mut v, "t", s.choice.limits[i].name, 13.0, ui.FACE_SEMIBOLD, ink()) }
+                    v.row("p", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v => tag(mut v, "t", if gone { "?" } else { "$used%" }, 15.0, HEAD, if used >= 90 && !gone { blood() } else { ink() }) }
+                    say(mut v, "r", hours(s.choice.limits[i].resets - s.now), 12.5, ui.FACE_REGULAR, soft())
+                }
+                let track = v.style(ui.Style { bg: .Some(line()), radius: 3.0, clip_children: true })
+                let full: f32 = 520.0
+                v.row("bar", ui.Box { w: .Fixed { pt: full }, h: .Fixed { pt: 6.0 }, style: track }) { mut v =>
+                    v.describe_range(used.to_f32(), 0.0, 100.0)
+                    let fill = v.style(ui.Style { bg: .Some(if used >= 90 { blood() } else { ink() }), radius: 3.0 })
+                    v.rect("f", ui.Box { w: .Fixed { pt: if gone { 0.0 } else { full * used.to_f32() / 100.0 } }, h: .Fixed { pt: 6.0 }, style: fill })
+                }
+            }
+        }
+    }
+}
+
+priv fn told(s: State, mut v: ui.View<Msg>) {
+    let busy = match s.task {
+        .Look => "Looking for Claude Code..."
+        .SignIn => "Follow the steps in the window that Claude Code just opened."
+        .Test => "Asking a tiny question..."
+        .SaveKey => "Checking the key with Anthropic and encrypting it..."
+        _ => ""
+    }
+    if busy != "" {
+        v.row("busy", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            say(mut v, "t", busy, 13.0, ui.FACE_REGULAR, soft())
+            if !(s.task is .Look) { push(mut v, "stop", "Cancel", .Quiet, true, .Stop) }
+        }
+    } else if s.told != "" {
+        say(mut v, "told", s.told, 13.0, ui.FACE_SEMIBOLD, if s.told_ok { well() } else { blood() })
+        v.describe_live_polite()
+    }
+}
+
+priv fn by_plan(s: State, mut v: ui.View<Msg>) {
+    let state = if s.code == "ready" { if s.sign == "token" { "Claude Code is installed and has a token." } else { "Claude Code is installed and signed in." } }
+        else if s.code == "signed out" { "Claude Code is installed, but you still have to sign in." }
+        else if s.code == "missing" { "Claude Code is not on this computer. It is Anthropic's own program, and it is what uses your plan." }
+        else { "" }
+    if state != "" {
+        v.row("state", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            dot(mut v, "d", if s.code == "ready" { well() } else { blood() }, 9.0)
+            say(mut v, "t", state, 14.0, ui.FACE_SEMIBOLD, ink())
+        }
+    }
+    v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if s.code == "missing" { push(mut v, "get", "How to install it", .Main, true, .OpenPage { page: CODE_PAGE.clone() }) }
+        else if s.code == "signed out" { push(mut v, "in", "Sign in", .Main, !s.busy(), .SignIn) }
+        else {
+            push(mut v, "test", "Test it", .Main, !s.busy(), .Test)
+            if s.sign != "token" { push(mut v, "in", "Sign in with another account", .Quiet, !s.busy(), .SignIn) }
+        }
+    }
+    told(s, mut v)
+    models(s, ["opus", "sonnet", "haiku"], mut v)
+    limits(s, mut v)
+    say(mut v, "note", "Claude Code signs in by itself, in its own window. WhiteCell never sees your account or your token, and does not keep them: Anthropic does not let other programs do that. If you prefer a token, run \"claude setup-token\" in a terminal and save the result in the Windows variable CLAUDE_CODE_OAUTH_TOKEN.", 12.5, ui.FACE_REGULAR, soft())
+}
+
+priv fn secret(s: State, mut v: ui.View<Msg>, name: str, which: Secret) {
+    v.row(name, ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.row("n", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v => tag(mut v, "t", name, 13.0, ui.FACE_SEMIBOLD, ink()) }
+        let shown = match which { .Key => covered(s.key), .Password => covered(s.password), .Again => covered(s.again) }
+        let look = field_look(mut v, shown.value == "")
+        v.text_field("f", name, shown, look, { move change => Msg.Edit { which, change } })
+    }
+}
+
+priv fn by_key(s: State, mut v: ui.View<Msg>) {
+    if s.has_key {
+        v.row("state", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+            dot(mut v, "d", well(), 9.0)
+            say(mut v, "t", "Your API key is saved on this computer, encrypted.", 14.0, ui.FACE_SEMIBOLD, ink())
+        }
+        secret(s, mut v, "Password", .Password)
+        v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            push(mut v, "test", "Test it", .Main, !s.busy() && s.password.value != "", .Test)
+            push(mut v, "forget", if s.forgetting { "Yes, delete it" } else { "Delete the key" }, .Quiet, !s.busy(), .Forget)
+        }
+        told(s, mut v)
+        let names = s.models.clone()
+        if names.len() == 0 { names.push(s.choice.key_model.clone()) }
+        models(s, names, mut v)
+        say(mut v, "note", "WhiteCell does not keep the password: it asks for it each time. If you forget it, delete the key and create another.", 12.5, ui.FACE_REGULAR, soft())
+        return
+    }
+    say(mut v, "how", "Create a key only for WhiteCell on Anthropic's page, with a low spending limit, and paste it here. It is billed apart from Claude Pro or Max.", 13.0, ui.FACE_REGULAR, soft())
+    push(mut v, "page", "Open the page", .Plain, true, .OpenPage { page: KEYS_PAGE.clone() })
+    secret(s, mut v, "API key", .Key)
+    secret(s, mut v, "New password", .Password)
+    secret(s, mut v, "Repeat it", .Again)
+    v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        push(mut v, "save", "Test and save", .Main, !s.busy() && s.key.value != "" && s.password.value != "", .SaveKey)
+    }
+    told(s, mut v)
+    say(mut v, "note", "The key is encrypted twice: with your password, of 10 characters or more, and with your Windows account. A virus that copies the file gets nothing without the password. WhiteCell does not keep the password: it asks for it each time.", 12.5, ui.FACE_REGULAR, soft())
+}
+
+pub fn claude(s: State, mut v: ui.View<Msg>) {
+    v.scroll("claude", ui.Box { h: .Fill, gap: 16.0, max_w: 660.0 }) { mut v =>
+        title(mut v, "How to ask Claude")
+        say(mut v, "d", "Claude can say which findings are real and which to change first. It never gets the keys, and you see the text before it is sent.", 14.0, ui.FACE_REGULAR, soft())
+        v.row("ways", ui.Box { gap: 10.0 }) { mut v =>
+            option_row(mut v, "code", "My Claude plan", "Through Claude Code. No extra cost: it counts towards your plan's limits.", s.choice.way == "code", .Way { way: "code" })
+            option_row(mut v, "api", "An API key", "Billed for each question, usually a few cents.", s.choice.way == "api", .Way { way: "api" })
+        }
+        if s.choice.way == "api" { by_key(s, mut v) } else { by_plan(s, mut v) }
+    }
+}
+
+/// Everything that is about to leave the computer, finding by finding.
+pub fn send_screen(s: State, mut v: ui.View<Msg>) {
+    let all = s.hunt.unjudged()
+    let going = s.to_send().len()
+    let own = s.choice.way == "code"
+    title(mut v, "This is what Claude will get")
+    say(mut v, "d", "The keys are not in it: it says [KEY] where each one was. Your user name and e-mail addresses were taken out too. Leave out anything you do not want to send.", 14.0, ui.FACE_REGULAR, soft())
+    v.scroll("items", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        for i in all {
+            let out = s.left_out.contains(i)
+            let st = v.style(ui.Style { bg: .Some(wash()), radius: 10.0, pad: ui.Insets.xy(14.0, 10.0), opacity: if out { 0.45 } else { 1.0 } })
+            v.row_ix(i, ui.Box { gap: 12.0, style: st }) { mut v =>
+                say(mut v, "t", s.hunt.sheet_item(i, s.user).trim(), 12.0, ui.FACE_MONO, ink())
+                push(mut v, "out", if out { "Send it" } else { "Leave out" }, .Quiet, !s.busy(), .LeaveOut(i))
+            }
+        }
+    }
+    rule(mut v, "line")
+    v.row("to", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        say(mut v, "t", if own { "To ${s.choice.model()}, through Claude Code. It counts towards your plan's limits, and your account's privacy settings apply." } else { "To ${s.choice.model()}, with your API key. Anthropic keeps it for 30 days and does not train on it." }, 13.0, ui.FACE_REGULAR, soft())
+        push(mut v, "change", "Change", .Quiet, !s.busy(), .Go(.Claude))
+    }
+    if !own && s.has_key { secret(s, mut v, "Password of the key", .Password) }
+    told(s, mut v)
+    v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        if own && s.code == "missing" || own && s.code == "signed out" || !own && !s.has_key { push(mut v, "set", "Set up Claude first", .Main, !s.busy(), .Go(.Claude)) }
+        else if s.task is .Ask { push(mut v, "stop", "Cancel question", .Plain, true, .Stop) }
+        else { push(mut v, "send", "Send ${whitecell.record.counted(going, "finding", "findings")}", .Main, !s.busy() && going > 0 && (own || s.password.value != ""), .Send) }
+        push(mut v, "back", "Back to the findings", .Quiet, true, .Go(.Findings))
+        if s.task is .Ask { say(mut v, "w", "Claude is reading them. It can take a couple of minutes.", 13.0, ui.FACE_REGULAR, blood()) }
+    }
+}
+
+/// Something to run or paste somewhere else.
+priv fn recipe(s: State, mut v: ui.View<Msg>, key: str, name: str, about: str, text: str) {
+    v.col(key, ui.Box { gap: 6.0, pad: ui.Insets { top: 10.0 } }) { mut v =>
+        say(mut v, "n", name, 16.0, HEAD, ink())
+        say(mut v, "a", about, 13.0, ui.FACE_REGULAR, soft())
+        v.row("c", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            code(mut v, "t", text)
+            push(mut v, "copy", if s.copied == text { "Copied" } else { "Copy" }, .Plain, true, .Copy { text: text.clone() })
+        }
+    }
+}
+
+/// How another AI can use WhiteCell.
+pub fn connect(s: State, mut v: ui.View<Msg>) {
+    let add = "claude mcp add --scope user whitecell -- \"${s.commands}\" mcp"
+    let other = "{\"mcpServers\":{\"whitecell\":{\"command\":\"${s.commands.replace("\\", "\\\\")}\",\"args\":[\"mcp\"]}}}"
+    v.scroll("connect", ui.Box { h: .Fill, gap: 14.0, max_w: 700.0 }) { mut v =>
+        title(mut v, "Let another AI use WhiteCell")
+        say(mut v, "d", "Claude Code, Codex or any program that speaks MCP can ask for check-ups by itself, read the findings and leave its opinion on each one. What it does shows up here as it happens. It gets the keys masked, like you.", 14.0, ui.FACE_REGULAR, soft())
+        recipe(s, mut v, "code", "Claude Code", "Run this once in a terminal. Then ask it, for example, \"check this project with WhiteCell\".", add)
+        recipe(s, mut v, "other", "Other programs", "Add this to their MCP settings.", other)
+        recipe(s, mut v, "terminal", "From a terminal", "The same program has plain commands, for scripts or for an AI without MCP.", "\"${s.commands}\" help")
+    }
+}

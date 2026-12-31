@@ -13,16 +13,21 @@ priv const LONGEST: u64 = 268435456
 pub const BATCH: u64 = 2048
 priv const AT_ONCE: u64 = 8
 
-/// What a check-up tells the window.
+/// What a check-up tells, one line each. A saved check-up is a file of these.
 @derive(Eq, Show, std.Json)
 pub enum KeyEvent {
+    /// Who asked for it, when in seconds since 1970, and the process that does it.
+    Began { who: str, at: i64, pid: u64, roots: Vec<str> }
     /// Files found so far. `ready` once there will be no more.
     Found { files: u64, ready: bool }
     Read { files: u64, bytes: u64 }
     Key { spot: Spot }
     /// Files that could not be opened, files left out for being too long and files only in the cloud.
     Skipped { unread: u64, big: u64, away: u64 }
-    Finish
+    Finish { ms: u64 }
+    /// What an AI thinks of a finding, by its number once the check-up ends, and of all of them.
+    Note { by: str, n: u64, verdict: str, hurry: str, reason: str }
+    Sum { by: str, text: str }
 }
 
 /// One finding in one file. `id` is the same for the same key, or kind of risk, in another file, and is only a count: it
@@ -244,12 +249,14 @@ priv fn Projects.ask(mut p: Projects, path: str) -> (bool, str) needs { std.sys.
     (kept, p.remotes.lookup(key) ?? "")
 }
 
-/// Looks for keys and risks under `roots` and writes events to `out`. The job ends when the window it works
-/// for, `parent`, is gone. After a run that died, `skip` files are passed over and ids start at
-/// `first`, so they do not mix with the ones already told.
-pub fn hunt(roots: Vec<str>, out: str, skip: u64, first: u64, parent: u64) needs { Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+/// Looks for keys and risks under `roots` for `who` and writes events to `out`. The job ends when the
+/// program it works for, `parent`, is gone. After a run that died, `skip` files are passed over and ids
+/// start at `first`, so they do not mix with the ones already told.
+pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: u64) needs { Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(out, std.sys.OpenHow.Truncate)?
     defer std.sys.Fs.close_quiet(move fd)
+    let began = std.sys.Clock.now()
+    tell(fd, .Began { who: who.clone(), at: std.time.wall_ns() / 1000000000, pid: std.sys.Process.pid().to_u64(), roots: roots.clone() })?
     let (files, unread) = list_readable(roots, fd)?
     tell(fd, .Found { files: files.len(), ready: true })?
     let sight = whitecell.engine.Sight { user: std.sys.Env.var("USERNAME") ?? "", now: std.time.wall_ns() / 1000000000 }
@@ -285,5 +292,5 @@ pub fn hunt(roots: Vec<str>, out: str, skip: u64, first: u64, parent: u64) needs
         tell(fd, .Read { files: at, bytes })?
     }
     tell(fd, .Skipped { unread, big, away })?
-    tell(fd, .Finish)?
+    tell(fd, .Finish { ms: (std.sys.Clock.now() - began) / 1000000 })?
 }

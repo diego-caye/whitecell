@@ -1,0 +1,62 @@
+namespace whitecell_window
+
+test "lines wait until they are whole" {
+    let s = State {}
+    assert s.lines("one\ntw").len() == 1
+    let next = s.lines("o\nthree\n")
+    assert next.len() == 2 && next[0] == "two" && next[1] == "three"
+    assert s.tail == "" && s.lines("").len() == 0
+}
+
+priv fn change(operation: ui.FieldOperation, anchor: u64, caret: u64, text: str) -> ui.FieldChange {
+    let chosen = ui.TextField {}.selection
+    chosen.anchor = anchor
+    chosen.caret = caret
+    ui.FieldChange { operation, selection: chosen, text: text.clone() }
+}
+
+test "a secret is edited through its dots and never shown" {
+    let f = ui.TextField {}
+    assert !edit_secret(mut f, change(.Type, 0, 0, "abc"))
+    assert covered(f).value == "•••" && f.value == "abc"
+    // Between the second and the third letter, as the covered field counts it.
+    assert !edit_secret(mut f, change(.Paste, 6, 6, "XY"))
+    assert f.value == "abXYc" && covered(f).value.len() == 15
+    assert !edit_secret(mut f, change(.Backspace, 12, 12, ""))
+    assert f.value == "abXc"
+    // Everything chosen and typed over.
+    assert !edit_secret(mut f, change(.Type, 0, 12, "z"))
+    assert f.value == "z" && covered(f).selection.caret == 3
+    // An accent does not get in, and the user is told.
+    assert edit_secret(mut f, change(.Type, 3, 3, "ñ"))
+    assert f.value == "z"
+}
+
+test "the layers fill the tube and none is too thin for its name" {
+    let h = heights([2, 0, 1, 0, 300], 306.0, 40.0)
+    let sum = h[0] + h[1] + h[2] + h[3] + h[4]
+    assert sum > 305.9 && sum < 306.1
+    assert h[1] == 0.0 && h[3] == 0.0 && h[2] >= 40.0 && h[4] > h[0]
+    assert heights([0, 0, 0, 0, 0], 306.0, 40.0)[4] == 0.0
+}
+
+test "what was left out is not sent" {
+    let s = State {}
+    for i in 0..3u64 {
+        s.hunt.keep(whitecell.host.Spot {
+            id: i, owner: .Github, masked: "ghp_…QtB1", path: "C:\\a\\$i.txt", line: 1, context: "[KEY]"
+            place: .Project, alarm: .Loose, tracked: false, remote: ""
+        })
+    }
+    s.hunt.settle()
+    s.left_out.insert(1)
+    let going = s.to_send()
+    assert going.len() == 2 && going[0] == 0 && going[1] == 2
+}
+
+test "looking for Claude Code does not keep anyone waiting" {
+    let s = State { task: .Look }
+    assert !s.busy()
+    s.task = .Ask
+    assert s.busy()
+}

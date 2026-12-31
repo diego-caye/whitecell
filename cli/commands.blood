@@ -1,0 +1,132 @@
+/// The commands, for a person in a terminal or for another program.
+namespace whitecell.cli
+
+priv const HELP: str = "WhiteCell: a check-up for the files of your projects. It only reads, and never shows a whole key.
+
+  whitecell check PATH...     looks for forgotten keys and risky code
+  whitecell show              the last check-up again
+  whitecell show N            everything about finding N of the last check-up
+  whitecell note N VERDICT HURRY REASON
+                              writes down what you think of finding N, for the window to show
+                              VERDICT is real, example or unknown; HURRY is now, soon or no_rush
+  whitecell mcp               serves these same tools to an AI over MCP
+  whitecell help
+
+  --json                      prints JSON instead of text
+  --as NAME                   who is asking, as the window will show it
+
+Answers 0 if there is nothing to cure, 1 if there is and 2 if it could not be done.
+"
+
+priv struct Asked { words: Vec<str>, json: bool, who: str, wrong: str }
+
+priv fn understand(args: Vec<str>) -> Asked {
+    let a = Asked { words: [], json: false, who: "Command line", wrong: "" }
+    let i: u64 = 0
+    let plain = false
+    while i < args.len() {
+        let w = args[i].clone()
+        if plain || !w.starts_with("--") { a.words.push(w) }
+        else if w == "--" { plain = true }
+        else if w == "--json" { a.json = true }
+        else if w == "--as" && i + 1 < args.len() {
+            i += 1
+            a.who = whitecell.engine.tidy(args[i], 40)
+        } else if w == "--help" || w == "--version" { a.words.push(w.replace("--", "")) }
+        else { a.wrong = w }
+        i += 1
+    }
+    a
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+priv fn refused(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text)
+    2
+}
+
+/// Prints a check-up and answers whether there is something to cure.
+priv fn tell(h: whitecell.record.Hunt, path: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    if json { say(std.json.encode(report(h, check_name(path), "", 1, std.u64.MAX))) } else { say(h.as_text(whitecell.record.moment(h.at))) }
+    if h.to_cure() > 0 { 1 } else { 0 }
+}
+
+priv fn check(a: Asked) -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let given: Vec<str> = []
+    for i in 1..a.words.len() { given.push(a.words[i].clone()) }
+    if given.len() == 0 { return refused("Say which files or folders to check: whitecell check PATH...") }
+    let (roots, missing) = whole_paths(given)
+    if missing != "" { return refused("There is nothing at $missing") }
+    let path = whitecell.record.new_check()
+    if whitecell.record.run_check(a.who, roots, path) is .Some(h) { return tell(h, path, a.json) }
+    refused("The check-up could not be finished.")
+}
+
+/// The last check-up that ended, and its file.
+priv fn last() -> Option<(str, whitecell.record.Hunt)> needs { std.sys.Fs, std.sys.Env } {
+    if find_check("") is .Some(path) { if whitecell.record.load_check(path) is .Some(h) { return .Some((path.clone(), h)) } }
+    .None
+}
+
+priv fn number(text: str) -> u64 { (try std.num.parse_u64(text)).ok() ?? 0 }
+
+/// Everything about one finding, as text.
+pub fn finding_text(f: Finding) -> str {
+    let out = "${f.n}. ${f.what} ${f.masked}".trim()
+    out.push("\nUrgency: ${f.urgency}\n${f.how_to_fix}\n")
+    if f.page != "" { out.push("${f.page}\n") }
+    if f.opinion is .Some(o) { out.push("${o.by} says: ${o.verdict}, ${o.hurry}. ${o.reason}\n") }
+    for p in f.places {
+        let git = if p.sent_to != "" && p.kept_in_git { ", sent to ${p.sent_to}" } else if p.kept_in_git { ", kept in git" } else { "" }
+        out.push("- ${p.path}, line ${p.line}$git\n")
+        if p.code != "" { out.push("  ${p.code}\n") }
+    }
+    if f.more_places > 0 { out.push("- and ${f.more_places} more\n") }
+    out
+}
+
+priv fn show(a: Asked) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    match last() {
+        .None => refused("There is no check-up yet. Start one with: whitecell check PATH...")
+        .Some((path, h)) => {
+            if a.words.len() < 2 { return tell(h, path, a.json) }
+            let n = number(a.words[1])
+            if n == 0 || n > h.groups.len() { return refused("The last check-up has findings 1 to ${h.groups.len()}.") }
+            let f = finding(h, n - 1, std.u64.MAX)
+            say(if a.json { std.json.encode(f) } else { finding_text(f) })
+            0
+        }
+    }
+}
+
+priv fn note(a: Asked) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if a.words.len() < 5 { return refused("Use: whitecell note N VERDICT HURRY REASON") }
+    match last() {
+        .None => refused("There is no check-up yet.")
+        .Some((path, h)) => {
+            let reason = ""
+            for i in 4..a.words.len() { reason.push(a.words[i]); reason.push(" ") }
+            let n = number(a.words[1])
+            let j = whitecell.record.Judged { by: a.who.clone(), verdict: a.words[2].clone(), hurry: a.words[3].clone(), reason: reason.trim() }
+            if !h.judge(n, j.clone()) { return refused("N goes from 1 to ${h.groups.len()}, VERDICT is real, example or unknown, and HURRY is now, soon or no_rush.") }
+            if (try whitecell.record.add_note(path, n, j)).ok() is .None { return refused("The note could not be saved.") }
+            say("Noted on finding $n.")
+            0
+        }
+    }
+}
+
+/// Runs one command and answers its exit code.
+pub fn run(args: Vec<str>) -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let a = understand(args)
+    if a.wrong != "" { return refused("There is no option ${a.wrong}. See: whitecell help") }
+    let word = if a.words.len() == 0 { "help" } else { a.words[0].clone() }
+    if word == "check" { return check(a) }
+    if word == "show" { return show(a) }
+    if word == "note" { return note(a) }
+    if word == "mcp" { return serve() }
+    if word == "version" { say(VERSION); return 0 }
+    if word == "help" { say(HELP); return 0 }
+    refused("There is no command $word. See: whitecell help")
+}

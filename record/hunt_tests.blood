@@ -1,4 +1,4 @@
-namespace whitecell.app
+namespace whitecell.record
 
 priv fn spot(id: u64, path: str, alarm: whitecell.engine.Alarm) -> whitecell.host.Spot {
     whitecell.host.Spot {
@@ -16,9 +16,8 @@ test "the same key in several files is one row, as urgent as its worst place" {
     assert h.groups[0].spots.len() == 2 && h.groups[0].alarm == whitecell.engine.Alarm.Published
     assert h.count(.Published) == 1 && h.count(.Loose) == 1 && h.count(.Kept) == 0
     assert h.next_id() == 2
-    h.only = .Some(.Loose)
-    let rows = h.rows()
-    assert rows.len() == 1 && rows[0] == 1
+    let rows = h.of_kind(.Loose)
+    assert rows.len() == 1 && rows[0] == 1 && h.to_cure() == 2
 }
 
 test "the sheet for the AI has neither the key nor who the user is" {
@@ -31,20 +30,34 @@ test "the sheet for the AI has neither the key nor who the user is" {
     assert !text.contains("QtB1") && !text.contains("ghp_") && !text.contains("ana")
 }
 
-test "the AI's answers land on their keys and examples go last" {
+test "what an AI thinks lands on its finding and examples go last" {
     let h = Hunt {}
     h.keep(spot(0, "C:\\a\\1.txt", .Loose))
     h.keep(spot(1, "C:\\a\\2.txt", .Loose))
-    let line = "{\"state\":\"ok\",\"summary\":\"Start with 2.\",\"keys\":[{\"n\":1,\"verdict\":\"example\",\"hurry\":\"no_rush\",\"reason\":\"From a manual.\"},{\"n\":99,\"verdict\":\"real\",\"hurry\":\"now\",\"reason\":\"x\"}]}"
-    if whitecell.host.decode<Triage>(line) is .Some(t) { assert h.take_triage(t) == "" } else { assert false }
-    assert h.summary == "Start with 2."
+    let opinion = Judged { by: "Claude", verdict: "example", hurry: "no_rush", reason: "From a manual." }
+    assert !h.judge(1, opinion.clone())
+    h.settle()
+    assert h.judge(1, opinion.clone()) && !h.judge(0, opinion.clone()) && !h.judge(3, opinion.clone())
+    assert !h.judge(2, Judged { by: "x", verdict: "maybe", hurry: "now", reason: "" }) && !h.judge(2, Judged { by: "x", verdict: "real", hurry: "later", reason: "" })
     assert h.groups[0].is_example() && h.groups[1].judged is .None
-    let rows = h.rows()
+    let rows = h.of_kind(.Loose)
     assert rows[0] == 1 && rows[1] == 0
     let left = h.unjudged()
     assert left.len() == 1 && left[0] == 1
-    if whitecell.host.decode<Triage>("{\"state\":\"error\",\"summary\":\"No credit.\",\"keys\":[]}") is .Some(t) { assert h.take_triage(t) == "No credit." } else { assert false }
-    assert h.summary == "Start with 2."
+}
+
+test "a check-up is the same after keeping it as events" {
+    let h = Hunt { who: "Claude Code", at: 1798765200, pid: 12, targets: ["C:\\a"], files: 9, read: 9, bytes: 4096, took_ms: 70, summary: "Start with 1." }
+    h.keep(spot(0, "C:\\a\\.env", .Kept))
+    h.keep(spot(1, "C:\\a\\x.js", .Published))
+    h.keep(spot(0, "C:\\a\\x.log", .Loose))
+    h.settle()
+    assert h.judge(2, Judged { by: "Claude Code", verdict: "real", hurry: "soon", reason: "It is a log." })
+    let same = from_events(h.events())
+    assert same.done && same.who == "Claude Code" && same.at == h.at && same.targets[0] == "C:\\a" && same.took_ms == 70
+    assert same.groups.len() == 2 && same.groups[0].id == 1 && same.groups[1].spots.len() == 2 && same.summary == "Start with 1."
+    if same.groups[1].judged is .Some(j) { assert j.by == "Claude Code" && j.reason == "It is a log." } else { assert false }
+    assert !from_events("nonsense\n{\"Read\":1}\n").done
 }
 
 test "once it ends the numbers follow how urgent each key is" {
@@ -56,14 +69,11 @@ test "once it ends the numbers follow how urgent each key is" {
     assert tail_of("C:\\a\\web\\.env", 2) == "web\\.env" && tail_of(".env", 2) == ".env"
 }
 
-test "a new search forgets the last one and keeps where to look" {
+test "the same folder is not chosen twice" {
     let h = Hunt {}
     h.add(" \"C:\\a\" ")
     h.add("c:/A")
-    h.keep(spot(0, "C:\\a\\1.txt", .Loose))
-    h.restart(5)
     assert h.targets.len() == 1 && h.targets[0] == "C:\\a"
-    assert h.groups.len() == 0 && h.spots.len() == 0 && h.began == 5
 }
 
 test "the saved report lists every place and no key" {
@@ -77,14 +87,6 @@ test "large counts are easy to read" {
     assert thousands(7) == "7" && thousands(1000) == "1,000" && thousands(45693) == "45,693" && thousands(1002003) == "1,002,003"
 }
 
-test "lines wait until they are whole" {
-    let s = State {}
-    assert s.lines("one\ntw").len() == 1
-    let next = s.lines("o\nthree\n")
-    assert next.len() == 2 && next[0] == "two" && next[1] == "three"
-    assert s.tail == "" && s.lines("").len() == 0
-}
-
 test "long paths keep the file name and never split a letter" {
     let p = "C:\\Users\\ñandú\\Downloads\\a very long folder\\program.exe"
     for max in 12..80u64 {
@@ -92,14 +94,6 @@ test "long paths keep the file name and never split a letter" {
         assert t.len() <= max + 3
         if max > 24 { assert t.ends_with("program.exe") }
     }
-}
-
-test "an urgent key at the end of a long list is still drawn" {
-    let h = Hunt {}
-    for i in 0..500u64 { h.keep(spot(i, "C:\\a\\$i.env", .Kept)) }
-    h.keep(spot(500, "C:\\a\\x.js", .Published))
-    let rows = h.rows()
-    assert rows.len() == MAX_ROWS && rows[0] == 500
 }
 
 test "a kind of risk is one row, below leaked keys, and the report tells how to cure it" {

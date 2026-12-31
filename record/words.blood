@@ -1,0 +1,52 @@
+/// Numbers, sizes, times and paths as people read them.
+namespace whitecell.record
+
+/// Shortens a path in the middle, keeping its start and the file name.
+pub fn short(path: str, max: u64) -> str {
+    if path.len() <= max { return path.clone() }
+    let name = whitecell.engine.leaf(path)
+    if name.len() + 8 >= max {
+        let cut = name.floor_char_boundary(max - 3)
+        return "${name[..cut]}..."
+    }
+    let head = path.floor_char_boundary(max - name.len() - 5)
+    "${path[..head]}...\\$name"
+}
+
+pub fn size_text(n: u64) -> str {
+    if n < 1024 { return "$n bytes" }
+    if n < 1048576 { return "${n / 1024} KB" }
+    if n < 1073741824 { return "${n / 1048576} MB" }
+    let tenths = n * 10 / 1073741824
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// `45693` as `45,693`.
+pub fn thousands(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = n % 1000
+    let zeros = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${thousands(n / 1000)},$zeros$rest"
+}
+
+/// `1 key` or `3 keys`.
+pub fn counted(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 $one" } else { "${thousands(n)} $many" }
+}
+
+/// `0.1 seconds`, `42 seconds` or `3 minutes`.
+pub fn seconds_text(ms: u64) -> str {
+    let tenths = (ms + 50) / 100
+    if tenths == 0 { return "less than 0.1 seconds" }
+    if tenths < 100 { return "${tenths / 10}.${tenths % 10} seconds" }
+    if tenths < 1200 { return "${tenths / 10} seconds" }
+    "${tenths / 600} minutes"
+}
+
+/// A moment, in seconds since 1970, as `2026-12-31 18:05` in local time.
+pub fn moment(at: i64) -> str needs { std.sys.Clock } {
+    let wall = std.time.Timestamp { ns: at * 1000000000 }
+    let full = try { "${std.time.local(wall)?}" } catch { std.sys.IoError { .. } => std.time.format_rfc3339(wall) }
+    let short: view str = full[..16]
+    short.to_owned().replace("T", " ")
+}

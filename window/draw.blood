@@ -1,0 +1,74 @@
+/// The whole window: the sample and the ways out on the left, the work on the right.
+namespace whitecell_window
+
+/// The height of the strip where Windows draws its own buttons.
+priv const TOP: f32 = 40.0
+
+priv fn way_row(mut v: ui.View<Msg>, key: str, name: str, about: str, on: bool, enabled: bool, move msg: Msg) {
+    let st = v.style(ui.Style { radius: 10.0, pad: ui.Insets.xy(10.0, 8.0), bg: .Some(if on { paper() } else { ui.Color.clear() }), hover_bg: .Some(paper()), opacity: if enabled { 1.0 } else { 0.5 } })
+    v.col(key, ui.Box { gap: 1.0, style: st }) { mut v =>
+        if enabled { v.on_click(move msg) } else { let _ = move msg }
+        v.describe_label(name)
+        say(mut v, "n", name, 13.5, ui.FACE_SEMIBOLD, ink())
+        if about != "" { say(mut v, "a", about, 12.0, ui.FACE_REGULAR, soft()) }
+    }
+}
+
+/// The plan's limits in a few letters.
+priv fn plan_line(s: State) -> str {
+    if s.choice.way == "api" { return if s.has_key { "With your API key" } else { "No API key yet" } }
+    let out = ""
+    for l in s.choice.limits {
+        if l.resets <= s.now { continue }
+        if out != "" { out.push(", ") }
+        out.push("${l.name} ${l.used}%")
+    }
+    if out == "" { "With your Claude plan" } else { "Plan used: $out" }
+}
+
+priv fn rail(s: State, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(tray()), pad: ui.Insets { left: 18.0, top: 12.0, right: 14.0, bottom: 14.0 } })
+    v.col("rail", ui.Box { w: .Fixed { pt: RAIL }, h: .Fill, gap: 4.0, style: side }) { mut v =>
+        tag(mut v, "brand", "WhiteCell", 16.0, HEAD, ink())
+        v.spacer("air", .Fill, .Fixed { pt: 16.0 })
+        tube(s, mut v)
+        v.spacer("push", .Fill, .Fill)
+        way_row(mut v, "findings", if s.choosing { "Check-up" } else { "Findings" }, "", s.screen is .Findings, true, .Go(.Findings))
+        way_row(mut v, "claude", "Claude", plan_line(s), s.screen is .Claude || s.screen is .Send, true, .Go(.Claude))
+        way_row(mut v, "connect", "Connect another AI", "", s.screen is .Connect, true, .Go(.Connect))
+    }
+}
+
+/// Tells that another program is using WhiteCell, or did since this window last showed something else.
+priv fn visitor(s: State, mut v: ui.View<Msg>) {
+    if s.pasts.len() == 0 || s.pasts[0].who == YOU || s.pasts[0].path == s.check || s.choosing || s.task is .Hunt { return }
+    let p = s.pasts[0]
+    let st = v.style(ui.Style { bg: .Some(tray()), radius: 14.0, pad: ui.Insets { left: 16.0, top: 8.0, right: 8.0, bottom: 8.0 } })
+    v.row("visitor", ui.Box { gap: 10.0, align: .Center, style: st }) { mut v =>
+        let where = if p.roots.len() > 0 { whitecell.record.short(p.roots[0], 50) } else { "your files" }
+        say(mut v, "t", if p.alive { "${p.who} is checking $where" } else { "${p.who} checked $where" }, 13.0, ui.FACE_SEMIBOLD, ink())
+        push(mut v, "see", "See it", .Plain, !s.busy(), .See { path: p.path.clone() })
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(paper()), color: .Some(ink()) })
+    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        rail(s, mut v)
+        v.col("main", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: 32.0, top: TOP, right: 28.0, bottom: 20.0 } }) { mut v =>
+            if s.notice != "" {
+                say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, blood())
+                v.describe_live_polite()
+            }
+            match s.screen {
+                .Findings => {
+                    visitor(s, mut v)
+                    findings(s, mut v)
+                }
+                .Claude => claude(s, mut v)
+                .Send => send_screen(s, mut v)
+                .Connect => connect(s, mut v)
+            }
+        }
+    }
+}

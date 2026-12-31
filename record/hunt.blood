@@ -1,13 +1,10 @@
-/// What the window remembers about a check-up, and the rules that change it.
-namespace whitecell.app
+/// A check-up: what was read, what was found and what an AI thinks of it. The window, the commands
+/// and the MCP server all work with this.
+namespace whitecell.record
 
-/// What Claude said about one finding.
-@derive(Eq, Show, std.Json)
-pub struct Judged { pub n: u64, pub verdict: str, pub hurry: str, pub reason: str }
-
-/// Claude's answer about many findings. `state` is `ok`, `cancelled` or `error`.
-@derive(Eq, Show, std.Json)
-pub struct Triage { pub state: str, pub summary: str, pub keys: Vec<Judged> }
+/// What an AI said about one finding. `by` is the name it gave.
+@derive(Eq, Show)
+pub struct Judged { pub by: str, pub verdict: str, pub hurry: str, pub reason: str }
 
 /// The same key, or the same kind of risk, wherever it was found. `spots` are positions in `Hunt.spots`.
 pub struct Group {
@@ -20,6 +17,10 @@ pub struct Group {
 }
 
 pub struct Hunt {
+    /// Who asked for it, when in seconds since 1970, and the process that does it.
+    pub who: str = ""
+    pub at: i64 = 0
+    pub pid: u64 = 0
     pub targets: Vec<str> = []
     pub files: u64 = 0
     /// Whether every file has been listed.
@@ -33,19 +34,14 @@ pub struct Hunt {
     pub lost: u64 = 0
     pub finished: bool = false
     pub done: bool = false
-    pub began: u64 = 0
     pub took_ms: u64 = 0
     pub spots: Vec<whitecell.host.Spot> = []
     pub groups: Vec<Group> = []
     pub index: Map<u64, u64> = Map.new()
-    pub only: Option<whitecell.engine.Alarm> = .None
-    pub open: Option<u64> = .None
     pub summary: str = ""
 }
 
 pub const BY_ALARM: [whitecell.engine.Alarm; 5] = [.Published, .Loose, .Weak, .Doubtful, .Kept]
-/// The most rows drawn at once. The most urgent come first, so none of those is lost.
-pub const MAX_ROWS: u64 = 150
 /// The most keys one question to Claude carries, and the places told about each.
 pub const ASK_KEYS: u64 = 60
 priv const ASK_SPOTS: u64 = 4
@@ -60,10 +56,18 @@ pub fn alarm_name(a: whitecell.engine.Alarm) -> str {
     }
 }
 
-/// Forgets the last search and keeps what was chosen.
-pub fn Hunt.restart(mut h: Hunt, now: u64) {
-    let targets = h.targets.clone()
-    h = Hunt { targets, began: now }
+/// The name of a kind next to how many there are.
+pub fn alarm_label(a: whitecell.engine.Alarm, n: u64) -> str { if a is .Weak && n != 1 { "Weak spots" } else { alarm_name(a) } }
+
+/// Why findings of a kind matter, in one line.
+pub fn alarm_reason(a: whitecell.engine.Alarm) -> str {
+    match a {
+        .Published => "Anyone who can see the project online can read these. Change them first."
+        .Loose => "Keys outside the place made for them: logs, chats, notes, old copies."
+        .Weak => "Lines of code that could let someone in."
+        .Doubtful => "They look like keys or risks, but could be harmless."
+        .Kept => "Where their program keeps them. Nothing to do."
+    }
 }
 
 pub fn Hunt.add(mut h: Hunt, path: str) {
@@ -84,23 +88,26 @@ pub fn Group.is_example(g: Group) -> bool {
     if g.judged is .Some(j) { j.verdict == "example" } else { false }
 }
 
-/// Positions of the groups to show, the most urgent first and what Claude took for examples last.
-pub fn Hunt.rows(h: Hunt) -> Vec<u64> {
+/// Positions of the findings of one kind, with what an AI took for examples last.
+pub fn Hunt.of_kind(h: Hunt, a: whitecell.engine.Alarm) -> Vec<u64> {
     let out: Vec<u64> = []
     for examples in [false, true] {
-        for a in BY_ALARM {
-            if h.only is .Some(want) && want != a { continue }
-            for i in 0..h.groups.len() {
-                if out.len() >= MAX_ROWS { return out }
-                if h.groups[i].alarm == a && h.groups[i].is_example() == examples { out.push(i) }
-            }
-        }
+        for i in 0..h.groups.len() { if h.groups[i].alarm == a && h.groups[i].is_example() == examples { out.push(i) } }
     }
     out
 }
 
+/// How many findings ask for something to be done.
+pub fn Hunt.to_cure(h: Hunt) -> u64 { h.groups.len() - h.count(.Kept) }
+
 pub fn Hunt.take_event(mut h: Hunt, move e: whitecell.host.KeyEvent) {
     match move e {
+        .Began { who, at, pid, roots } => {
+            h.who = who
+            h.at = at
+            h.pid = pid
+            h.targets = roots
+        }
         .Found { files, ready } => {
             h.files = files
             h.ready = ready
@@ -115,7 +122,12 @@ pub fn Hunt.take_event(mut h: Hunt, move e: whitecell.host.KeyEvent) {
             h.big = big
             h.away = away
         }
-        .Finish => h.finished = true
+        .Finish { ms } => {
+            h.finished = true
+            h.took_ms = ms
+        }
+        .Note { by, n, verdict, hurry, reason } => { let _ = h.judge(n, Judged { by, verdict, hurry, reason }) }
+        .Sum { by: _, text } => h.summary = whitecell.engine.tidy(text, 900)
     }
 }
 
@@ -151,7 +163,7 @@ pub fn Hunt.unjudged(h: Hunt) -> Vec<u64> {
 }
 
 /// Puts the most urgent keys first, so their numbers follow the order they are shown in. Only once
-/// the search is over: it breaks `index`.
+/// the search is over: it breaks `index`. The same events always end in the same numbers.
 pub fn Hunt.settle(mut h: Hunt) {
     let sorted: Vec<Group> = []
     for a in BY_ALARM {
@@ -159,7 +171,6 @@ pub fn Hunt.settle(mut h: Hunt) {
     }
     h.groups = sorted
     h.index = Map.new()
-    h.open = .None
     h.done = true
 }
 
@@ -172,48 +183,52 @@ pub fn tail_of(path: str, n: u64) -> str {
     out
 }
 
-/// What Claude is told about these keys. Neither the keys nor their masked form are in it.
-pub fn Hunt.sheet(h: Hunt, which: Vec<u64>, user: str) -> str {
-    let out = "Found on a Windows computer: ${counted(which.len(), "thing", "things")}\n"
-    for i in which {
-        let spots = h.groups[i].spots.clone()
-        out.push("\n${i + 1}. ${whitecell.engine.advice(h.groups[i].owner).name}. In ${counted(spots.len(), "place", "places")}.\n")
-        for k in 0..spots.len() {
-            if k >= ASK_SPOTS { out.push("   - and ${spots.len() - k} more\n"); break }
-            let s = h.spots[spots[k]].clone()
-            let git = if s.tracked && s.remote != "" { ", sent with git" } else if s.tracked { ", kept in git" } else { "" }
-            out.push("   - ${whitecell.engine.place_name(s.place)}$git: ${whitecell.engine.redact(tail_of(s.path, 3), user)}\n")
-            if s.context != "" { out.push("     ${s.context}\n") }
-        }
+/// What an AI is told about one finding. Neither the key nor its masked form is in it.
+pub fn Hunt.sheet_item(h: Hunt, i: u64, user: str) -> str {
+    let spots = h.groups[i].spots.clone()
+    let out = "${i + 1}. ${whitecell.engine.advice(h.groups[i].owner).name}. In ${counted(spots.len(), "place", "places")}.\n"
+    for k in 0..spots.len() {
+        if k >= ASK_SPOTS { out.push("   - and ${spots.len() - k} more\n"); break }
+        let s = h.spots[spots[k]].clone()
+        let git = if s.tracked && s.remote != "" { ", sent with git" } else if s.tracked { ", kept in git" } else { "" }
+        out.push("   - ${whitecell.engine.place_name(s.place)}$git: ${whitecell.engine.redact(tail_of(s.path, 3), user)}\n")
+        if s.context != "" { out.push("     ${s.context}\n") }
     }
     out
 }
 
-/// Takes Claude's answer. Numbers it was not asked about are ignored. Answers what to tell the user.
-pub fn Hunt.take_triage(mut h: Hunt, t: Triage) -> str {
-    if t.state == "error" { return whitecell.engine.tidy(t.summary, 500) }
-    if t.state != "ok" { return "" }
-    h.summary = whitecell.engine.tidy(t.summary, 900)
-    for j in t.keys {
-        if j.n > 0 && j.n <= h.groups.len() {
-            h.groups[j.n - 1].judged = .Some(Judged { n: j.n, verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: whitecell.engine.tidy(j.reason, 400) })
-        }
+/// What an AI is told about several findings.
+pub fn Hunt.sheet(h: Hunt, which: Vec<u64>, user: str) -> str {
+    let out = "Found on a Windows computer: ${counted(which.len(), "thing", "things")}\n"
+    for i in which {
+        out.push("\n")
+        out.push(h.sheet_item(i, user))
     }
-    ""
+    out
+}
+
+pub fn is_verdict(text: str) -> bool { text == "real" || text == "example" || text == "unknown" }
+pub fn is_hurry(text: str) -> bool { text == "now" || text == "soon" || text == "no_rush" }
+
+/// Writes down what an AI thinks of finding `n`. Answers whether there is such a finding and the words are known.
+pub fn Hunt.judge(mut h: Hunt, n: u64, j: Judged) -> bool {
+    if !h.done || n == 0 || n > h.groups.len() || !is_verdict(j.verdict) || !is_hurry(j.hurry) { return false }
+    h.groups[n - 1].judged = .Some(Judged { by: whitecell.engine.tidy(j.by, 40), verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: whitecell.engine.tidy(j.reason, 400) })
+    true
 }
 
 /// The whole search as plain text. Keys stay masked here too.
 pub fn Hunt.as_text(h: Hunt, when: str) -> str {
     let out = "WhiteCell check-up\n$when\n\nFiles read: ${thousands(h.read)}\nDifferent keys and risks: ${thousands(h.groups.len())}\n"
     for a in BY_ALARM { out.push("${alarm_name(a)}: ${h.count(a)}\n") }
-    if h.summary != "" { out.push("\nWhat Claude says: ${h.summary}\n") }
+    if h.summary != "" { out.push("\nIn short: ${h.summary}\n") }
     out.push("\nThis report never has a whole key: only how it begins and its last four characters.\n")
     for a in BY_ALARM {
         for i in 0..h.groups.len() {
             if h.groups[i].alarm != a { continue }
             let tip = whitecell.engine.advice(h.groups[i].owner)
             out.push("\n[${alarm_name(a)}] ${i + 1}. ${"${tip.name} ${h.groups[i].masked}".trim()}\n")
-            if h.groups[i].judged is .Some(j) { out.push("  Claude: ${verdict_words(j)} ${j.reason}\n") }
+            if h.groups[i].judged is .Some(j) { out.push("  ${j.by}: ${verdict_words(j)} ${j.reason}\n") }
             out.push("  ${tip.fix}\n")
             if tip.page != "" { out.push("  ${tip.page}\n") }
             for k in h.groups[i].spots {
@@ -225,7 +240,7 @@ pub fn Hunt.as_text(h: Hunt, when: str) -> str {
     out
 }
 
-/// Claude's judgement in words.
+/// An AI's judgement in words.
 pub fn verdict_words(j: Judged) -> str {
     if j.verdict == "example" { return "Looks like an example." }
     if j.verdict != "real" { return "Not clear whether it is real." }

@@ -1,0 +1,197 @@
+/// What the window remembers, and the plain rules that change it. No disk or process access here.
+namespace whitecell_window
+
+/// Who the check-ups of this window belong to.
+pub const YOU: str = "You"
+
+/// The background job in progress. Only one runs at a time.
+@derive(Copy, Eq, Show)
+pub enum Task { Idle, Folder, Hunt, Look, SignIn, Test, SaveKey, Ask }
+
+/// What the main part shows.
+@derive(Copy, Eq, Show)
+pub enum Screen { Findings, Claude, Send, Connect }
+
+/// The three things typed out of sight.
+@derive(Copy, Eq, Show)
+pub enum Secret { Key, Password, Again }
+
+/// How much of one of the plan's limits is used, and when it starts again, in seconds since 1970.
+@derive(Eq, Show, std.Json)
+pub struct Limit { pub name: str, pub used: u64, pub resets: i64 }
+
+@derive(Eq, Show, std.Json)
+pub struct Verdict { pub n: u64, pub verdict: str, pub hurry: str, pub reason: str }
+
+/// What `claude.ps1` answers.
+@derive(Eq, Show, std.Json)
+pub struct Reply {
+    pub job: str
+    pub ok: bool
+    pub text: str
+    pub code: str
+    pub sign: str
+    pub has_key: bool
+    pub models: Vec<str>
+    pub limits: Vec<Limit>
+    pub summary: str
+    pub keys: Vec<Verdict>
+}
+
+/// How Claude is asked, kept between days in `claude.json`. `way` is `code` or `api`; `seen` is when `limits` was true.
+@derive(Eq, Show, std.Json)
+pub struct Choice { pub way: str, pub plan_model: str, pub key_model: str, pub limits: Vec<Limit>, pub seen: i64 }
+
+pub fn first_choice() -> Choice { Choice { way: "code", plan_model: "opus", key_model: "claude-opus-5-6", limits: [], seen: 0 } }
+
+pub fn Choice.model(c: Choice) -> str { if c.way == "api" { c.key_model.clone() } else { c.plan_model.clone() } }
+
+/// A check-up already done, or being done by another program.
+pub struct Past {
+    pub path: str
+    pub size: u64
+    pub who: str
+    /// When, as people read it.
+    pub when: str
+    pub roots: Vec<str>
+    pub found: u64
+    pub done: bool
+    pub alive: bool
+}
+
+pub enum Msg {
+    Home
+    Pick
+    Type { text: str }
+    AddTyped
+    Drop(u64)
+    Start
+    Again
+    Stop
+    Tick
+    Look
+    Only(whitecell.engine.Alarm)
+    Open(u64)
+    Reveal(u64)
+    OpenPage { page: str }
+    Save
+    Go(Screen)
+    Way { way: str }
+    Model { name: str }
+    SignIn
+    Test
+    SaveKey
+    Forget
+    Edit { which: Secret, change: ui.FieldChange }
+    LeaveOut(u64)
+    Send
+    See { path: str }
+    Copy { text: str }
+}
+
+pub struct State {
+    pub hunt: whitecell.record.Hunt = whitecell.record.Hunt {}
+    /// The file of the check-up shown and how much of it was read, or `""` before the first.
+    pub check: str = ""
+    pub check_size: u64 = 0
+    /// Whether what to check is being chosen, instead of looking at results.
+    pub choosing: bool = true
+    pub typed: str = ""
+    pub notice: str = ""
+    pub only: Option<whitecell.engine.Alarm> = .None
+    pub open: Option<u64> = .None
+    pub screen: Screen = .Findings
+    pub pasts: Vec<Past> = []
+
+    pub task: Task = .Idle
+    pub pid: u64 = 0
+    pub serial: u64 = 0
+    pub began: u64 = 0
+    /// The file the job writes, how much of it was read, and an unfinished last line.
+    pub out: str = ""
+    pub read_to: u64 = 0
+    pub tail: str = ""
+    pub silent: u64 = 0
+    pub crashes: u64 = 0
+
+    pub choice: Choice = first_choice()
+    /// Whether Claude Code is `ready`, `signed out` or `missing`, `""` before looking, and how it signs in.
+    pub code: str = ""
+    pub sign: str = ""
+    pub models: Vec<str> = []
+    pub has_key: bool = false
+    pub forgetting: bool = false
+    /// What the last Claude job had to say, and whether it went well.
+    pub told: str = ""
+    pub told_ok: bool = false
+    pub key: ui.TextField = ui.TextField {}
+    pub password: ui.TextField = ui.TextField {}
+    pub again: ui.TextField = ui.TextField {}
+    /// Findings not to be sent to Claude, by position.
+    pub left_out: Set<u64> = Set.new()
+
+    /// The time, in seconds since 1970, and the Windows user, whose name is not sent to anyone.
+    pub now: i64 = 0
+    pub user: str = ""
+    /// Where the console program is, and what was just copied.
+    pub commands: str = ""
+    pub copied: str = ""
+}
+
+/// Whether something is being done that the user has to wait for or cancel. Looking for Claude Code is not:
+/// anything else can start meanwhile and takes its place.
+pub fn State.busy(s: State) -> bool { !(s.task is .Idle || s.task is .Look) }
+
+/// Splits what the job wrote into whole lines and keeps the rest for later.
+pub fn State.lines(mut s: State, fresh: str) -> Vec<str> {
+    s.tail.push(fresh)
+    let whole = s.tail.ends_with("\n")
+    let parts = s.tail.split("\n")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() { out.push(parts[i].clone()) }
+    }
+    s.tail = if whole || parts.len() == 0 { "" } else { parts[parts.len() - 1].clone() }
+    out
+}
+
+/// Findings that Claude would be asked about now.
+pub fn State.to_send(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in s.hunt.unjudged() { if !s.left_out.contains(i) { out.push(i) } }
+    out
+}
+
+/// Forgets the secrets typed in the window.
+pub fn State.wipe(mut s: State) {
+    s.key = ui.TextField {}
+    s.password = ui.TextField {}
+    s.again = ui.TextField {}
+}
+
+/// The mark shown for each letter of a secret, and how long it is.
+priv const DOT: str = "•"
+priv const DOT_LEN: u64 = 3
+
+/// The same field with every letter covered.
+pub fn covered(f: ui.TextField) -> ui.TextField {
+    let dots = ""
+    for _ in 0..f.value.len() { dots.push(DOT) }
+    let out = ui.TextField {}
+    out.set(dots)
+    out.select(f.selection.anchor * DOT_LEN, f.selection.caret * DOT_LEN)
+    out
+}
+
+/// Applies to a secret what was done to its covered field. Only plain letters, numbers and signs get in,
+/// so each one is one dot. Answers whether something was left out.
+pub fn edit_secret(mut f: ui.TextField, change: ui.FieldChange) -> bool {
+    let clean = std.bytes.Bytes.new()
+    let raw: [u8] = change.text
+    for i in 0..raw.len() { if raw[i] >= ' ' && raw[i] < 127 { clean.push_byte(raw[i]) } }
+    let sel = change.selection
+    sel.anchor /= DOT_LEN
+    sel.caret /= DOT_LEN
+    let _ = f.apply_change(ui.FieldChange { operation: change.operation, selection: sel, text: std.text.from_utf8_lossy(clean), time_ns: change.time_ns })
+    clean.len() < change.text.trim().len()
+}

@@ -1,38 +1,31 @@
-# Asks Claude which findings are real and which to cure first. The sheet it sends has no key in it: the program
-# puts [KEY] in the place of each one, and the user sees and accepts the whole text first.
+# Everything between WhiteCell and Claude. It has no windows: the program's own window shows what will be sent and
+# the user accepts it there. The sheet has no key in it: the program puts [KEY] in the place of each one.
 #
-# Two ways to reach Claude: with an API key, kept encrypted, or through the Claude Code installed on
-# this computer, which uses its own sign-in or its own token. This script never asks for that
-# sign-in or token, and never reads or stores them.
+# Two ways to reach Claude: with an API key, kept encrypted, or through the Claude Code installed on this
+# computer, which signs in by itself. This script never asks for that sign-in or token, and never reads or
+# stores them: Anthropic does not let other programs do so.
 #
-# Prints one line of JSON: { state, summary, keys: [{ n, verdict, hurry, reason }] }.
-param([string]$Sheet, [int]$ParentId = 0, [switch]$NoRun)
+#   -Do look      is Claude Code there and signed in? Is there a saved key?
+#   -Do signin    opens Claude Code's own sign-in and waits
+#   -Do test      asks a tiny question (Claude Code) or for the list of models (API key)
+#   -Do save      checks an API key and keeps it encrypted
+#   -Do ask       sends the sheet
+#
+# Secrets arrive as one line of JSON on standard input: { key, password }. Prints one line of JSON: see New-Reply.
+param([string]$Do = 'look', [ValidateSet('code', 'api')][string]$Way = 'code', [string]$Model = '', [string]$Sheet, [switch]$NoRun)
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Security, System.Net.Http
+Add-Type -AssemblyName System.Security, System.Net.Http
 
 $Folder = Join-Path $env:LOCALAPPDATA 'WhiteCell'
-$SettingsFile = Join-Path $Folder 'claude.json'
 $KeyFile = Join-Path $Folder 'claude-key.bin'
 $Rounds = 600000
 $ShortestPassword = 10
 $Server = 'https://api.anthropic.com'
 
-# Models, prices and data rules checked on December 31, 2026.
-$Modes = [ordered]@{
-    api = @{
-        Name = 'An API key'; Model = 'claude-opus-5-6'
-        Page = 'https://platform.claude.com/settings/keys'
-        Steps = "1. Open the page and sign in to your Claude Console account.`n2. Create a new key only for WhiteCell and copy it. It starts with sk-ant-.`n3. Paste it here. It is billed apart from Claude Pro or Max, so give it a low spending limit.`nIf it is ever stolen, delete it on that page and it stops working."
-        Data = 'Anthropic keeps what you send for 30 days and does not train on it.'
-    }
-    code = @{
-        Name = 'Claude Code, with my Claude plan'; Model = 'opus'; Models = 'opus', 'sonnet', 'haiku'
-        Page = 'https://code.claude.com/docs/en/setup'
-        Steps = "1. Install Claude Code, Anthropic's own program. The page explains how.`n2. Press Sign in and use your Claude account.`nTo use a token instead of signing in: run `"claude setup-token`" in a terminal, save the result in your Windows account as the environment variable CLAUDE_CODE_OAUTH_TOKEN, and open WhiteCell again.`nWhiteCell never asks for your account or your token, and does not read or store them."
-        Data = 'The privacy settings of your Claude account apply: if you allow training on your data, this counts too.'
-    }
-}
+# Checked on December 31, 2026.
+$BestModel = 'claude-opus-5-6'
+$PlanModels = 'opus', 'sonnet', 'haiku'
 
 # --- The API key, encrypted twice: with a password that is not stored, and with the user's Windows account.
 # Layout: version (1), rounds (4), salt (16), start vector (16), seal (32), encrypted key.
@@ -102,30 +95,11 @@ function Save-Key([string]$key, [string]$password) {
 
 function Open-Key([string]$password) { Unprotect-Key ([IO.File]::ReadAllBytes($KeyFile)) $password }
 
-# --- Which way and which model were chosen. Not a secret, but not just anything is accepted either.
-
 function Test-Model([string]$model) { $model -match '^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$' }
-
-function Read-Settings([string]$text) {
-    $s = @{ mode = ''; models = @{} }
-    try {
-        $j = ConvertFrom-Json $text
-        if ($Modes.Contains("$($j.mode)")) { $s.mode = "$($j.mode)" }
-        foreach ($p in $j.models.PSObject.Properties) { if ($Modes.Contains($p.Name) -and (Test-Model $p.Value)) { $s.models[$p.Name] = "$($p.Value)" } }
-    } catch { }
-    $s
-}
-
-function Save-Settings($s) {
-    [void][IO.Directory]::CreateDirectory($Folder)
-    [IO.File]::WriteAllText($SettingsFile, (ConvertTo-Json -Compress $s), (New-Object Text.UTF8Encoding $false))
-}
-
-function Get-Model($s, [string]$mode) { if ($s.models[$mode]) { $s.models[$mode] } else { $Modes[$mode].Model } }
 
 # What is wrong with a pasted key, or nothing.
 function Get-KeyProblem([string]$key) {
-    if ($key -like 'sk-ant-oat*') { return 'That is the token of a Claude plan. Do not paste it into other programs: choose Claude Code in the list above.' }
+    if ($key -like 'sk-ant-oat*') { return 'That is the token of a Claude plan. Do not paste it into other programs: choose your Claude plan above, and Claude Code will use it.' }
     if ($key -like 'sk-ant-admin*') { return 'That is an admin key and can do too much. Create a normal key.' }
     if ($key -notlike 'sk-ant-*') { return 'Claude API keys start with sk-ant-.' }
     if ($key -notmatch '^[\x21-\x7e]{20,300}$') { return 'That does not look like a whole key. Copy it again.' }
@@ -214,16 +188,22 @@ function Read-Reply($m) {
 }
 
 # Whatever comes wrong is left out: that key stays without an answer, and the window shows it.
-function Read-Verdicts($o, [string]$model) {
+function Read-Verdicts($o) {
     if (-not $o -or -not "$($o.summary)".Trim()) { throw $Odd }
     $good = @($o.keys | Where-Object { $_ -and $_.verdict -cin $Verdicts -and $_.hurry -cin $Hurries -and "$($_.n)" -match '^\d{1,6}$' } | ForEach-Object {
         [ordered]@{ n = [int]$_.n; verdict = "$($_.verdict)"; hurry = "$($_.hurry)"; reason = "$($_.reason)" }
     })
     if (-not $good.Count) { throw $Odd }
-    [ordered]@{ state = 'ok'; summary = "$("$($o.summary)".Trim()) (Model: $model.)"; keys = [object[]]$good }
+    @{ Summary = "$($o.summary)".Trim(); Keys = [object[]]$good }
 }
 
-function New-Blank([string]$state, [string]$why) { [ordered]@{ state = $state; summary = $why; keys = [object[]]@() } }
+# Every answer has the same shape. `limits` is how much of the plan is used: { name, used, resets }.
+function New-Reply([bool]$ok, [string]$text) {
+    [ordered]@{
+        job = $Do; ok = $ok; text = $text; code = ''; sign = ''; has_key = (Test-Path -LiteralPath $KeyFile)
+        models = [object[]]@(); limits = [object[]]@(); summary = ''; keys = [object[]]@()
+    }
+}
 
 # --- With an API key.
 
@@ -259,11 +239,11 @@ function Invoke-Claude([string]$method, [string]$path, [string]$key, [string]$bo
 }
 
 function Get-Failure($r) {
-    if ($r.Status -eq 401) { return 'That API key is not valid or was deleted. Ask again and press Change.' }
+    if ($r.Status -eq 401) { return 'That API key is not valid or was deleted. Create another and paste it here.' }
     if ($r.Status -eq 402 -or (Test-NoCredit $r.Text)) { return 'The account of that API key has no credit left or reached its spending limit.' }
     switch ($r.Status) {
         403 { return 'This API key is not allowed to use that model.' }
-        404 { return 'This API key does not have that model. Ask again and choose another one.' }
+        404 { return 'This API key does not have that model. Choose another one.' }
         429 { return 'Too many questions in a row. Try again later.' }
     }
     if ($r.Status -ge 500) { return 'Claude is overloaded or down. Try again later.' }
@@ -276,7 +256,7 @@ function Get-Failure($r) {
 function Get-Models([string]$key) {
     $r = Invoke-Claude 'GET' '/v1/models?limit=1000' $key '' $false
     if ($r.Status -ne 200) { return @{ Error = (Get-Failure $r); List = @() } }
-    $best = $Modes.api.Model
+    $best = $BestModel
     $ids = @((ConvertFrom-Json $r.Text).data | ForEach-Object id | Where-Object { Test-Model $_ })
     @{ Error = ''; List = @(@($ids | Where-Object { $_ -eq $best }) + @($ids | Where-Object { $_ -ne $best })) }
 }
@@ -286,7 +266,7 @@ function Request-ByApi([string]$model, [string]$key, [string]$text) {
     if ($r.Status -ne 200) { throw (Get-Failure $r) }
     $said = Read-Reply $(try { ConvertFrom-Json $r.Text } catch { throw $Odd })
     $o = try { ConvertFrom-Json $said } catch { $null }
-    Read-Verdicts $o $model
+    Read-Verdicts $o
 }
 
 # --- With the user's own Claude Code.
@@ -324,282 +304,153 @@ function Start-ClaudeCode([string]$exe, [string[]]$arguments, [string]$typed, [i
     } finally { $p.Dispose(); Remove-Item -LiteralPath $place -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-# 'ready', 'signed out' or 'missing'. Uses nothing of the plan.
+# Whether Claude Code is 'ready', 'signed out' or 'missing', and how it signs in: 'token' or 'account'. Uses nothing of the plan.
 function Get-ClaudeCodeState {
     $exe = Find-ClaudeCode
-    if (-not $exe) { return 'missing' }
+    if (-not $exe) { return @{ Code = 'missing'; Sign = '' } }
     # Only whether the token is there; its value is for Claude Code alone.
-    if (Test-Path Env:CLAUDE_CODE_OAUTH_TOKEN) { return 'ready' }
-    try { if ((Start-ClaudeCode $exe @('auth', 'status') '' 30).Code -eq 0) { return 'ready' } } catch { }
-    'signed out'
+    if (Test-Path Env:CLAUDE_CODE_OAUTH_TOKEN) { return @{ Code = 'ready'; Sign = 'token' } }
+    try { if ((Start-ClaudeCode $exe @('auth', 'status') '' 30).Code -eq 0) { return @{ Code = 'ready'; Sign = 'account' } } } catch { }
+    @{ Code = 'signed out'; Sign = '' }
 }
 
-# What Claude Code printed, turned into an answer. Throws with the reason if there is none.
-function Read-ClaudeCode($r, [string]$model) {
+$LimitNames = @{ five_hour = '5 hours'; seven_day = 'Week' }
+
+# What Claude Code tells about the plan while it answers. It is not in its manual, so it may be missing one day.
+function Read-Limits([object[]]$messages) {
+    $last = @($messages | Where-Object { $_.type -eq 'rate_limit_event' -and $_.rate_limit_info.unifiedWindows })[-1]
+    if (-not $last) { return }
+    foreach ($w in $last.rate_limit_info.unifiedWindows.PSObject.Properties) {
+        if ($null -eq $w.Value.utilization) { continue }
+        $name = if ($LimitNames[$w.Name]) { $LimitNames[$w.Name] } else { ($w.Name -replace '^seven_day_', 'Week, ') -replace '_', ' ' }
+        [ordered]@{ name = $name; used = [int][Math]::Min(100, [Math]::Max(0, [Math]::Round(100 * [double]$w.Value.utilization))); resets = [long]$w.Value.resetsAt }
+    }
+}
+
+# What Claude Code printed: one JSON message per line. Throws with the reason if there is no answer.
+function Read-ClaudeCode($r) {
     if ($r.Error -match 'unknown option') { throw 'Your Claude Code is too old. Update it with "claude update" and try again.' }
-    $m = try { @(ConvertFrom-Json $r.Text)[-1] } catch { $null }
+    $all = @($r.Text -split "`n" | Where-Object { $_.StartsWith('{') } | ForEach-Object { try { ConvertFrom-Json $_ } catch { } })
+    $m = @($all | Where-Object { $_.type -eq 'result' })[-1]
     if (-not $m) { throw 'Claude Code did not answer. Open it once to check that it works.' }
     if ($m.is_error -or $r.Code -ne 0) {
         $said = "$($m.result)"
-        if ($said -match '(?i)log ?in|authenticat|oauth') { throw 'Claude Code is signed out or its token is no longer valid. Ask again, press Change and then Sign in.' }
+        if ($m.api_error_status -eq 401 -or $said -match '(?i)log ?in|authenticat|oauth') { throw 'Claude Code is signed out or its token is no longer valid. Sign in again.' }
         if ($said -match '(?i)limit') { throw 'You reached the usage limit of your Claude plan. Try again later or use an API key.' }
         throw "Claude Code failed. $($said.Substring(0, [Math]::Min(300, $said.Length)))".Trim()
     }
-    $o = $m.structured_output
-    if (-not $o) { $o = try { ConvertFrom-Json $m.result } catch { $null } }
-    Read-Verdicts $o "$model, through Claude Code"
+    @{ Message = $m; Limits = [object[]]@(Read-Limits $all) }
 }
 
-function Request-ByClaudeCode([string]$model, [string]$text) {
+function Request-ByClaudeCode([string]$model, [string]$system, [string]$text, $schema) {
     $exe = Find-ClaudeCode
     if (-not $exe) { throw 'Claude Code was not found. Install it or use an API key.' }
-    # No tools, none of the user's settings and nothing saved: it only reads the sheet and answers.
+    # No tools, none of the user's settings and nothing saved: it only reads the text and answers.
     $guide = [IO.Path]::GetTempFileName()
     try {
-        [IO.File]::WriteAllText($guide, $Instructions, (New-Object Text.UTF8Encoding $false))
-        $r = Start-ClaudeCode $exe @('-p', '--model', $model, '--system-prompt-file', $guide, '--tools', '', '--safe-mode', '--strict-mcp-config', '--no-session-persistence',
-            '--output-format', 'json', '--json-schema', (ConvertTo-Json -Compress -Depth 8 $AnswerSchema)) $text 300
+        [IO.File]::WriteAllText($guide, $system, (New-Object Text.UTF8Encoding $false))
+        $arguments = '-p', '--model', $model, '--system-prompt-file', $guide, '--tools', '', '--safe-mode', '--strict-mcp-config', '--no-session-persistence', '--output-format', 'stream-json', '--verbose'
+        if ($schema) { $arguments += '--json-schema', (ConvertTo-Json -Compress -Depth 8 $schema) }
+        $r = Start-ClaudeCode $exe $arguments $text 300
     } finally { Remove-Item -LiteralPath $guide -Force -ErrorAction SilentlyContinue }
-    Read-ClaudeCode $r $model
+    Read-ClaudeCode $r
 }
 
-# --- The windows.
+# --- What the window can ask for.
 
-$Red = [Drawing.Color]::FromArgb(176, 32, 32)
-$Green = [Drawing.Color]::FromArgb(24, 110, 60)
-
-function New-Window([string]$title, [int]$width, [int]$height) {
-    $f = New-Object Windows.Forms.Form
-    $f.Text = $title; $f.Font = New-Object Drawing.Font 'Segoe UI', 10
-    $f.StartPosition = 'CenterScreen'; $f.TopMost = $true; $f.FormBorderStyle = 'FixedDialog'
-    $f.MinimizeBox = $false; $f.MaximizeBox = $false; $f.ClientSize = New-Object Drawing.Size $width, $height
-    $f.add_Shown({ $this.Activate() })
-    # When WhiteCell closes, this window closes with it.
-    $watch = New-Object Windows.Forms.Timer -Property @{ Interval = 1000 }
-    $watch.add_Tick({ if ($ParentId -and -not (Get-Process -Id $ParentId -ErrorAction SilentlyContinue)) { [Environment]::Exit(0) } })
-    $watch.Start()
-    $f
+# The saved key. Throws with what to tell the user.
+function Get-SavedKey([string]$password) {
+    if (-not (Test-Path -LiteralPath $KeyFile)) { throw 'There is no saved key. Paste one first.' }
+    if (-not $password) { throw 'Type the password of the saved key.' }
+    $k = try { Open-Key $password } catch { throw 'The saved key is damaged or belongs to another user. Delete it and paste it again.' }
+    if (-not $k) { throw 'That is not the password.' }
+    $k
 }
 
-function Add-Part($f, [string]$kind, [string]$text, [int]$x, [int]$y, [int]$width, [int]$height) {
-    $c = New-Object "Windows.Forms.$kind"
-    $c.Text = $text; $c.SetBounds($x, $y, $width, $height)
-    $f.Controls.Add($c)
-    $c
+function Invoke-Look {
+    $state = Get-ClaudeCodeState
+    $r = New-Reply $true ''
+    $r.code = $state.Code; $r.sign = $state.Sign; $r.models = [object[]]$PlanModels
+    $r
 }
 
-function Add-Field($f, [string]$kind, [string]$name, [int]$y, [int]$width) {
-    $label = Add-Part $f 'Label' $name 20 ($y + 3) 175 24
-    $c = Add-Part $f $kind '' 200 $y $width 28
-    $c.AccessibleName = $name
-    if ($kind -eq 'TextBox') { $c.UseSystemPasswordChar = $true }
-    @{ Input = $c; Label = $label }
+function Invoke-SignIn {
+    $exe = Find-ClaudeCode
+    if (-not $exe) { throw 'Install Claude Code first.' }
+    # In a window of its own: whatever is typed there is between the user and Claude Code.
+    Start-Process $exe -ArgumentList 'auth', 'login' -Wait
+    $r = Invoke-Look
+    $r.ok = $r.code -eq 'ready'
+    $r.text = if ($r.ok) { 'Signed in.' } else { 'The sign-in was not finished.' }
+    $r
 }
 
-# Chooses the way, the model and the key. Returns @{ Key }, with the key only if it was just typed,
-# or nothing if the user cancels.
-function Show-Setup($s) {
-    $f = New-Window 'WhiteCell: how to ask Claude' 700 560
-    $list = (Add-Field $f 'ComboBox' 'Ask Claude with' 18 480).Input
-    $list.DropDownStyle = 'DropDownList'
-    foreach ($m in $Modes.Values) { [void]$list.Items.Add($m.Name) }
-    $steps = Add-Part $f 'Label' '' 20 58 660 134
-    $data = Add-Part $f 'Label' '' 20 196 660 42
-    $page = Add-Part $f 'Button' 'Open the page' 200 242 150 32
-    $enter = Add-Part $f 'Button' 'Sign in' 360 242 150 32
-    $key = Add-Field $f 'TextBox' 'API key' 290 480
-    $one = Add-Field $f 'TextBox' 'Password' 326 480
-    $two = Add-Field $f 'TextBox' 'Repeat the password' 362 480
-    $note = Add-Part $f 'Label' '' 200 394 480 42
-    $model = Add-Field $f 'ComboBox' 'Model' 442 310
-    $look = Add-Part $f 'Button' 'See models' 520 441 160 30
-    $status = Add-Part $f 'Label' '' 20 478 660 40
-    $save = Add-Part $f 'Button' 'Save' 430 520 120 32
-    $cancel = Add-Part $f 'Button' 'Cancel' 560 520 120 32
-    $cancel.DialogResult = 'Cancel'
-    $f.AcceptButton = $save; $f.CancelButton = $cancel
-    $which = { @($Modes.Keys)[$list.SelectedIndex] }
-    $tell = { param($text, $color) $status.ForeColor = $color; $status.Text = $text; $f.Refresh() }
-    $fill = { param($names, $chosen)
-        $model.Input.Items.Clear()
-        foreach ($n in $names) { [void]$model.Input.Items.Add($n) }
-        $model.Input.Text = $chosen
+function Invoke-Test([string]$password) {
+    if ($Way -eq 'api') {
+        $found = Get-Models (Get-SavedKey $password)
+        if ($found.Error) { throw $found.Error }
+        $r = New-Reply $true "The key works. It can use $($found.List.Count) models."
+        $r.models = [object[]]$found.List
+        return $r
     }
-    $check = {
-        switch (Get-ClaudeCodeState) {
-            'ready' { & $tell 'Claude Code is installed and has a sign-in or a token.' $Green; $true }
-            'signed out' { & $tell 'Claude Code is installed, but you still have to sign in.' $Red; $false }
-            default { & $tell 'Claude Code was not found on this computer.' $Red; $false }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $said = Request-ByClaudeCode $Model 'Answer with one word: ready.' 'Are you ready?' $null
+    $state = Get-ClaudeCodeState
+    $r = New-Reply $true "It works. $Model answered in $([Math]::Round($clock.Elapsed.TotalSeconds)) seconds."
+    $r.code = $state.Code; $r.sign = $state.Sign; $r.models = [object[]]$PlanModels; $r.limits = $said.Limits
+    $r
+}
+
+function Invoke-Save([string]$key, [string]$password) {
+    $key = $key.Trim()
+    $wrong = Get-KeyProblem $key
+    if ($wrong) { throw $wrong }
+    if ($password.Length -lt $ShortestPassword) { throw "The password needs at least $ShortestPassword characters. Several words in a row will do." }
+    $found = Get-Models $key
+    if ($found.Error) { throw $found.Error }
+    Save-Key $key $password
+    # Any program can read what was copied.
+    if ((Get-Clipboard -Raw) -and (Get-Clipboard -Raw).Trim() -ceq $key) { Set-Clipboard -Value $null }
+    $r = New-Reply $true 'The key works and is saved, encrypted.'
+    $r.models = [object[]]$found.List
+    $r
+}
+
+function Invoke-Ask([string]$password) {
+    $text = Format-Sheet ([IO.File]::ReadAllText($Sheet))
+    $r = New-Reply $true ''
+    if ($Way -eq 'api') { $said = Request-ByApi $Model (Get-SavedKey $password) $text }
+    else {
+        $got = Request-ByClaudeCode $Model $Instructions $text $AnswerSchema
+        $r.limits = $got.Limits
+        $o = $got.Message.structured_output
+        if (-not $o) { $o = try { ConvertFrom-Json $got.Message.result } catch { $null } }
+        $said = Read-Verdicts $o
+    }
+    $r.summary = $said.Summary; $r.keys = $said.Keys
+    $r
+}
+
+function Invoke-Job([string]$typed) {
+    try {
+        if ($Do -in 'test', 'ask' -and -not (Test-Model $Model)) { throw 'Choose a model first.' }
+        $secret = if ($typed.Trim()) { ConvertFrom-Json $typed } else { $null }
+        switch ($Do) {
+            'look' { Invoke-Look }
+            'signin' { Invoke-SignIn }
+            'test' { Invoke-Test "$($secret.password)" }
+            'save' { Invoke-Save "$($secret.key)" "$($secret.password)" }
+            'ask' { Invoke-Ask "$($secret.password)" }
+            default { throw "There is no job $Do." }
         }
-    }
-    # The key typed now, or the saved one if its password was given. If something is missing, says so and returns nothing.
-    $obtain = {
-        $k = $key.Input.Text.Trim()
-        if ($k) {
-            $wrong = Get-KeyProblem $k
-            if ($wrong) { & $tell $wrong $Red; return }
-            return $k
-        }
-        if (-not (Test-Path -LiteralPath $KeyFile)) { & $tell 'Paste the API key first.' $Red; return }
-        if (-not $one.Input.Text) { & $tell 'Type the password of the saved key.' $Red; return }
-        $k = try { Open-Key $one.Input.Text } catch { & $tell 'The saved key is damaged or belongs to another user. Paste a new one.' $Red; return }
-        if (-not $k) { & $tell 'That is not the password.' $Red; return }
-        $k
-    }
-    $list.add_SelectedIndexChanged({
-        $mode = & $which
-        $m = $Modes[$mode]
-        $own = $mode -eq 'code'
-        $steps.Text = $m.Steps
-        $data.Text = "Your data: $($m.Data)"
-        $enter.Visible = $own
-        foreach ($c in $key, $one, $two) { $c.Input.Visible = -not $own; $c.Label.Visible = -not $own; $c.Input.Text = '' }
-        $note.Text = if ($own) { 'It counts towards the usage limit of your plan.' }
-            elseif (Test-Path -LiteralPath $KeyFile) { 'There is a saved key. Leave this empty to keep it, or paste another to replace it.' }
-            else { "The password encrypts the key. At least $ShortestPassword characters. WhiteCell does not store it: it asks for it every time." }
-        $look.Text = if ($own) { 'Check' } else { 'See models' }
-        & $fill $(if ($own) { $m.Models } else { @(Get-Model $s $mode) }) (Get-Model $s $mode)
-        $status.Text = ''
-        if ($own) { $f.UseWaitCursor = $true; [void](& $check); $f.UseWaitCursor = $false }
-    })
-    $page.add_Click({ Start-Process $Modes[(& $which)].Page })
-    $enter.add_Click({
-        $exe = Find-ClaudeCode
-        if (-not $exe) { & $tell 'Install Claude Code first: press Open the page.' $Red; return }
-        Start-Process $exe -ArgumentList 'auth', 'login'
-        & $tell 'Follow the steps in the window that just opened, then press Check.' $Green
-    })
-    $look.add_Click({
-        $f.UseWaitCursor = $true
-        try {
-            if ((& $which) -eq 'code') { [void](& $check); return }
-            $k = & $obtain
-            if (-not $k) { return }
-            & $tell 'Asking which models there are...' $Green
-            $r = Get-Models $k
-            if ($r.Error) { & $tell $r.Error $Red; return }
-            $chosen = if ($model.Input.Text -in $r.List) { $model.Input.Text } else { "$(@($r.List)[0])" }
-            & $fill $r.List $chosen
-            & $tell "The key works. There are $($r.List.Count) models to choose from." $Green
-        } catch { & $tell "Could not connect: $($_.Exception.GetBaseException().Message)" $Red } finally { $f.UseWaitCursor = $false }
-    })
-    $save.add_Click({
-        $mode = & $which
-        $name = $model.Input.Text.Trim()
-        if (-not (Test-Model $name)) { & $tell 'Choose a model from the list.' $Red; return }
-        $f.UseWaitCursor = $true; $save.Enabled = $false
-        try {
-            $fresh = ''
-            if ($mode -eq 'code') { if (-not (& $check)) { return } }
-            elseif ($key.Input.Text.Trim()) {
-                $fresh = & $obtain
-                if (-not $fresh) { return }
-                if ($one.Input.Text.Length -lt $ShortestPassword) { & $tell "The password needs at least $ShortestPassword characters. Several words in a row will do." $Red; return }
-                if ($one.Input.Text -cne $two.Input.Text) { & $tell 'The two passwords are not the same.' $Red; return }
-                & $tell 'Checking the key...' $Green
-                $r = Get-Models $fresh
-                if ($r.Error) { & $tell $r.Error $Red; return }
-                if ($name -notin $r.List) { & $fill $r.List "$(@($r.List)[0])"; & $tell 'That key does not have that model. Choose one from the list and save again.' $Red; return }
-                Save-Key $fresh $one.Input.Text
-                # Any program can read what was copied.
-                if ([Windows.Forms.Clipboard]::GetText().Trim() -ceq $fresh) { [Windows.Forms.Clipboard]::Clear() }
-            } elseif (-not (Test-Path -LiteralPath $KeyFile)) { & $tell 'Paste the API key first.' $Red; return }
-            $s.mode = $mode; $s.models[$mode] = $name
-            Save-Settings $s
-            $f.Tag = @{ Key = $fresh }
-            $f.DialogResult = 'OK'
-        } catch { & $tell "Could not save: $($_.Exception.GetBaseException().Message)" $Red } finally { $f.UseWaitCursor = $false; $save.Enabled = $true }
-    })
-    # Whoever already has Claude Code needs no key.
-    $first = if ($s.mode) { $s.mode } elseif (Find-ClaudeCode) { 'code' } else { 'api' }
-    $list.SelectedIndex = @($Modes.Keys).IndexOf($first)
-    $ok = $f.ShowDialog()
-    $result = $f.Tag
-    foreach ($c in $key, $one, $two) { $c.Input.Text = '' }
-    $f.Tag = $null
-    $f.Dispose()
-    if ($ok -eq 'OK') { $result }
-}
-
-# Shows what is going to be sent. Returns the answer, the key and the text as it was accepted.
-function Show-Consent([string]$text, [string]$mode, [string]$model, [string]$key) {
-    $own = $mode -eq 'code'
-    $f = New-Window 'WhiteCell: ask Claude' 760 640
-    $price = if ($own) { 'No extra cost: it counts towards the usage limit of your plan.' } else { 'Billed to your API key, usually a few cents.' }
-    $way = if ($own) { 'through Claude Code' } else { 'with your API key' }
-    $where = Add-Part $f 'Label' "This goes to Claude ($model) $way. $($Modes[$mode].Data) $price" 20 12 720 44
-    $where.AccessibleName = 'Destination'
-    [void](Add-Part $f 'Label' 'This is everything that will be sent. The keys are not in it: it says [KEY] where each one was. Your user name and e-mail addresses were taken out too. Check it: you can delete anything you do not want to send.' 20 58 720 44)
-    $box = New-Object Windows.Forms.TextBox
-    $box.Multiline = $true; $box.ScrollBars = 'Both'; $box.WordWrap = $false; $box.MaxLength = 0; $box.AcceptsReturn = $true
-    $box.SetBounds(20, 106, 720, 398)
-    $box.Font = New-Object Drawing.Font 'Consolas', 9
-    $box.AccessibleName = 'What will be sent'
-    $box.Text = $text -replace "`r?`n", "`r`n"
-    $f.Controls.Add($box)
-    $status = Add-Part $f 'Label' '' 20 552 720 34
-    $status.ForeColor = $Red
-    $secret = $null
-    if (-not $own -and -not $key) { $secret = (Add-Field $f 'TextBox' 'Password of the key' 516 385).Input }
-    $change = Add-Part $f 'Button' 'Change' 20 594 120 32
-    $send = Add-Part $f 'Button' 'Send to Claude' 480 594 130 32
-    $cancel = Add-Part $f 'Button' 'Cancel' 620 594 120 32
-    $cancel.DialogResult = 'Cancel'; $change.DialogResult = 'Retry'
-    $f.AcceptButton = $send; $f.CancelButton = $cancel
-    $f.ActiveControl = if ($secret) { $secret } else { $send }
-    $send.add_Click({
-        if ($secret) {
-            $f.UseWaitCursor = $true; $f.Refresh()
-            try {
-                $f.Tag = Open-Key $secret.Text
-                if (-not $f.Tag) { $status.Text = 'That is not the password.'; $secret.SelectAll(); [void]$secret.Focus(); return }
-            } catch {
-                $status.Text = 'The saved key is damaged or belongs to another user. Press Change and paste it again.'
-                return
-            } finally { $f.UseWaitCursor = $false }
-        } else { $f.Tag = $key }
-        $f.DialogResult = 'OK'
-    })
-    $answer = "$($f.ShowDialog())"
-    $result = @{ Answer = $answer; Key = "$($f.Tag)"; Text = $box.Text }
-    if ($secret) { $secret.Text = '' }
-    $f.Tag = $null
-    $f.Dispose()
-    $result
-}
-
-function Invoke-Question {
-    $nothing = New-Blank 'cancelled' ''
-    $text = [IO.File]::ReadAllText($Sheet)
-    $s = Read-Settings $(try { [IO.File]::ReadAllText($SettingsFile) } catch { '' })
-    $key = ''
-    if (-not $s.mode -or ($s.mode -eq 'api' -and -not (Test-Path -LiteralPath $KeyFile))) {
-        $set = Show-Setup $s
-        if (-not $set) { return $nothing }
-        $key = $set.Key
-    }
-    while ($true) {
-        $model = Get-Model $s $s.mode
-        $c = Show-Consent $text $s.mode $model $key
-        if ($c.Answer -eq 'Retry') {
-            $text = $c.Text
-            $set = Show-Setup $s
-            if ($set) { $key = $set.Key }
-            continue
-        }
-        if ($c.Answer -ne 'OK') { return $nothing }
-        $ready = Format-Sheet $c.Text
-        if ($s.mode -eq 'code') { return Request-ByClaudeCode $model $ready }
-        return Request-ByApi $model $c.Key $ready
+    } catch {
+        $failure = $_.Exception.GetBaseException()
+        $why = $failure.Message
+        if ($failure -is [Net.WebException] -or $failure -is [Net.Sockets.SocketException] -or $failure -is [Net.Http.HttpRequestException] -or $failure -is [Threading.Tasks.TaskCanceledException]) { $why = "Could not connect to Claude: $why" }
+        New-Reply $false $why
     }
 }
 
 if ($NoRun) { return }
-[Windows.Forms.Application]::EnableVisualStyles()
-try { $result = Invoke-Question } catch {
-    $failure = $_.Exception.GetBaseException()
-    $why = $failure.Message
-    if ($failure -is [Net.WebException] -or $failure -is [Net.Sockets.SocketException] -or $failure -is [Threading.Tasks.TaskCanceledException]) { $why = "Could not connect to Claude: $why" }
-    $result = New-Blank 'error' $why
-}
-[Console]::Out.WriteLine((ConvertTo-Json -Compress -Depth 5 $result))
+$reader = New-Object IO.StreamReader ([Console]::OpenStandardInput()), (New-Object Text.UTF8Encoding $false)
+[Console]::Out.WriteLine((ConvertTo-Json -Compress -Depth 5 (Invoke-Job $reader.ReadToEnd())))

@@ -1,0 +1,37 @@
+namespace whitecell.cli
+
+// Made from two halves so no scanner takes this file for a leak.
+priv fn invented() -> str { "ghp_${"Zk29dMq01xLw77Bv5Tt3Rn8YcQ4sHe6JgPa0"}" }
+
+priv fn ask(mut t: Talk, line: str) -> std.json.Value needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    std.json.Value.parse(answer(mut t, line)) ?? .Null
+}
+
+priv fn deep(v: std.json.Value, path: str) -> std.json.Value {
+    let at = v.clone()
+    for part in path.split(".") {
+        let next = if at.is_array() {
+            if at.at_view((try std.num.parse_u64(part)).ok() ?? 0) is .Some(x) { x.to_owned() } else { std.json.Value.Null }
+        } else if at.get_view(part) is .Some(x) { x.to_owned() } else { std.json.Value.Null }
+        at = next
+    }
+    at
+}
+
+priv fn shut(v: std.json.Value, path: str) -> str { deep(v, path).as_str() ?? "" }
+
+test "names of programs become names for people" {
+    assert client_name("claude-code") == "Claude Code" && client_name("") == "An AI" && client_name("Codex") == "Codex"
+}
+
+test "the tools can be read and each says what it takes" {
+    let tools = std.json.Value.parse(TOOLS) ?? .Null
+    assert tools.len() == 4
+    for i in 0..tools.len() { assert shut(tools, "$i.name") != "" && shut(tools, "$i.inputSchema.type") == "object" && !deep(tools, "$i.annotations").is_null() }
+}
+
+test "options can go anywhere and a wrong one is named" {
+    let a = understand(["check", "--json", "C:\\a", "--as", "Codex"])
+    assert a.words.len() == 2 && a.json && a.who == "Codex" && a.wrong == ""
+    assert understand(["check", "--jsn"]).wrong == "--jsn" && understand(["check", "--", "--odd"]).words[1] == "--odd"
+}

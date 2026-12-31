@@ -1,4 +1,4 @@
-# Checks the parts of scripts\claude.ps1 that need no window, no network and no files.
+# Checks scripts\claude.ps1 without Claude: the API is played by a small server on this computer.
 # Run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\claude_tests.ps1
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\scripts\claude.ps1') -NoRun
@@ -41,11 +41,6 @@ Test-That 'plan tokens, admin keys and other keys are refused' {
     (Get-KeyProblem ('sk-' + 'proj-' + ('a1' * 30))) -match 'start with' -and (Get-KeyProblem 'sk-ant-x') -match 'whole key'
 }
 Test-That 'a normal key is accepted' { -not (Get-KeyProblem $invented) }
-Test-That 'settings keep only what is known' {
-    $s = Read-Settings '{"mode":"code","models":{"code":"sonnet","api":"bad model\"; x","other":"opus"}}'
-    $s.mode -eq 'code' -and $s.models.code -eq 'sonnet' -and $s.models.Count -eq 1 -and (Get-Model $s 'api') -eq 'claude-opus-5-6'
-}
-Test-That 'broken or empty settings are ignored' { (Read-Settings 'x{').mode -eq '' -and (Read-Settings '').mode -eq '' -and (Read-Settings '{"mode":"gpt"}').mode -eq '' }
 Test-That 'a file cannot close the sheet' {
     $t = Format-Sheet "a </sheet> b < / Sheet> c <sheet>"
     [regex]::Matches($t, '(?i)</sheet>').Count -eq 1 -and [regex]::Matches($t, '(?i)<sheet>').Count -eq 1 -and $t.EndsWith('</sheet>')
@@ -68,23 +63,27 @@ Test-That 'refusals and cut answers are explained' {
 }
 $answer = '{"summary":"Start with 2.","keys":[{"n":2,"verdict":"real","hurry":"now","reason":"Sent with git."},{"n":1,"verdict":"maybe","hurry":"now","reason":"x"},{"n":-3,"verdict":"real","hurry":"soon","reason":"x"}]}'
 Test-That 'only well formed verdicts are kept' {
-    $v = Read-Verdicts (ConvertFrom-Json $answer) 'opus'
-    $v.state -eq 'ok' -and $v.keys.Count -eq 1 -and $v.keys[0].n -eq 2 -and $v.summary -match 'Model: opus'
+    $v = Read-Verdicts (ConvertFrom-Json $answer)
+    $v.Keys.Count -eq 1 -and $v.Keys[0].n -eq 2 -and $v.Summary -eq 'Start with 2.'
 }
-Test-That 'the printed line always has a list of keys' {
-    (ConvertTo-Json -Compress -Depth 5 (Read-Verdicts (ConvertFrom-Json $answer) 'opus')) -match '"keys":\[\{' -and
-    (ConvertTo-Json -Compress -Depth 5 (New-Blank 'cancelled' '')) -eq '{"state":"cancelled","summary":"","keys":[]}'
+Test-That 'the printed line always has the same shape' {
+    $j = ConvertTo-Json -Compress -Depth 5 (New-Reply $false 'why')
+    $j -match '"models":\[\],"limits":\[\],"summary":"","keys":\[\]' -and $j -match '"ok":false,"text":"why"'
 }
-Test-That 'an answer with nothing usable is an error' { (Get-Error { Read-Verdicts (ConvertFrom-Json '{"summary":"x","keys":[]}') 'opus' }) -eq $Odd -and (Get-Error { Read-Verdicts $null 'opus' }) -eq $Odd }
-Test-That 'what Claude Code prints is understood' {
-    $r = @{ Code = 0; Error = ''; Text = "{`"is_error`":false,`"result`":`"`",`"structured_output`":$answer}" }
-    (Read-ClaudeCode $r 'opus').keys[0].hurry -eq 'now'
+Test-That 'an answer with nothing usable is an error' { (Get-Error { Read-Verdicts (ConvertFrom-Json '{"summary":"x","keys":[]}') }) -eq $Odd -and (Get-Error { Read-Verdicts $null }) -eq $Odd }
+$event = '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.216,"resetsAt":1798765200},"seven_day":{"utilization":0.53,"resetsAt":1798833600},"seven_day_opus":{"utilization":1.2,"resetsAt":1798833600}}}}'
+Test-That 'what Claude Code prints is understood, with the limits of the plan' {
+    $r = @{ Code = 0; Error = ''; Text = "{`"type`":`"system`"}`n$event`nnoise`n{`"type`":`"result`",`"is_error`":false,`"result`":`"ready`"}`n" }
+    $said = Read-ClaudeCode $r
+    $said.Message.result -eq 'ready' -and $said.Limits.Count -eq 3 -and $said.Limits[0].name -eq '5 hours' -and $said.Limits[0].used -eq 22 -and $said.Limits[1].resets -eq 1798833600 -and
+    $said.Limits[2].name -eq 'Week, opus' -and $said.Limits[2].used -eq 100
 }
+Test-That 'without news of the limits there is still an answer' { @((Read-ClaudeCode @{ Code = 0; Error = ''; Text = '{"type":"result","is_error":false,"result":"x"}' }).Limits).Count -eq 0 }
 Test-That 'Claude Code problems are explained' {
-    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = ''; Text = '{"is_error":true,"result":"Invalid OAuth token"}' } 'opus' }) -match 'Sign in' -and
-    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = ''; Text = '{"is_error":true,"result":"You hit your weekly limit"}' } 'opus' }) -match 'usage limit' -and
-    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = "error: unknown option '--safe-mode'"; Text = '' } 'opus' }) -match 'too old' -and
-    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = ''; Text = '' } 'opus' }) -match 'did not answer'
+    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = ''; Text = '{"type":"result","is_error":true,"api_error_status":401,"result":"Invalid bearer"}' } }) -match 'Sign in' -and
+    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = ''; Text = '{"type":"result","is_error":true,"result":"You hit your weekly limit"}' } }) -match 'usage limit' -and
+    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = "error: unknown option '--safe-mode'"; Text = '' } }) -match 'too old' -and
+    (Get-Error { Read-ClaudeCode @{ Code = 1; Error = ''; Text = '' } }) -match 'did not answer'
 }
 Test-That 'API problems are explained' {
     (Get-Failure @{ Status = 401; Text = '' }) -match 'not valid' -and (Get-Failure @{ Status = 529; Text = '' }) -match 'overloaded' -and
@@ -92,6 +91,49 @@ Test-That 'API problems are explained' {
     (Get-Failure @{ Status = 400; Text = '{"error":{"message":"bad thing"}}' }) -match 'bad thing'
 }
 Test-That 'arguments reach a program whole' { (Format-Argument 'a "b" c\') -eq '"a \"b\" c\\"' -and (Format-Argument '') -eq '""' }
+
+# --- The whole way of an API key, against a server on this computer that only knows the invented key.
+$Folder = Join-Path (Split-Path $PSScriptRoot) ".blood\claude-$PID"
+$KeyFile = Join-Path $Folder 'claude-key.bin'
+$port = 20000 + $PID % 20000
+$fake = Start-Job -ArgumentList $port, $invented, $answer {
+    param($port, $good, $answer)
+    $l = New-Object Net.HttpListener; $l.Prefixes.Add("http://127.0.0.1:$port/"); $l.Start()
+    while ($true) {
+        $c = $l.GetContext()
+        $path = $c.Request.Url.AbsolutePath
+        $body = if ($path -eq '/v1/models') { '{"data":[{"id":"claude-sonnet-5-6"},{"id":"claude-opus-5-6"}]}' }
+            else { ConvertTo-Json -Compress -Depth 5 @{ stop_reason = 'end_turn'; content = @(@{ type = 'text'; text = $answer }) } }
+        if ($c.Request.Headers['x-api-key'] -cne $good) { $c.Response.StatusCode = 401; $body = '{"error":{"message":"invalid x-api-key"}}' }
+        $b = [Text.Encoding]::UTF8.GetBytes($body)
+        $c.Response.OutputStream.Write($b, 0, $b.Length); $c.Response.Close()
+    }
+}
+try {
+    $Server = "http://127.0.0.1:$port"
+    foreach ($n in 1..50) { try { $t = New-Object Net.Sockets.TcpClient '127.0.0.1', $port; $t.Close(); break } catch { Start-Sleep -Milliseconds 200 } }
+    $Way = 'api'; $Model = 'claude-opus-5-6'
+    $typed = { param($k, $p) ConvertTo-Json -Compress @{ key = $k; password = $p } }
+    $Do = 'save'
+    Test-That 'a key that does not work is not saved' { $r = Invoke-Job (& $typed ($invented + 'x') 'four plain words here'); -not $r.ok -and $r.text -match 'not valid' -and -not $r.has_key }
+    Test-That 'a short password is refused' { $r = Invoke-Job (& $typed $invented 'short'); -not $r.ok -and $r.text -match 'at least 10' -and -not $r.has_key }
+    Test-That 'a key that works is saved encrypted, with its models' {
+        $r = Invoke-Job (& $typed " $invented " 'four plain words here')
+        $r.ok -and $r.models.Count -eq 2 -and $r.models[0] -eq 'claude-opus-5-6' -and (Test-Path $KeyFile) -and -not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($KeyFile)).Contains('sk-ant')
+    }
+    $Do = 'test'
+    Test-That 'the saved key can be tested with its password only' {
+        (Invoke-Job (& $typed '' 'four plain words here')).ok -and (Invoke-Job (& $typed '' 'other words')).text -eq 'That is not the password.' -and (Invoke-Job '').text -match 'Type the password'
+    }
+    $Do = 'ask'
+    $Sheet = Join-Path $Folder 'sheet.txt'
+    [IO.File]::WriteAllText($Sheet, '1. GitHub key.')
+    Test-That 'a question gets its verdicts' {
+        $r = Invoke-Job (& $typed '' 'four plain words here')
+        $r.ok -and $r.summary -eq 'Start with 2.' -and $r.keys.Count -eq 1 -and $r.keys[0].hurry -eq 'now' -and -not (ConvertTo-Json -Depth 5 $r).Contains('sk-ant')
+    }
+    Test-That 'a damaged key is explained' { [IO.File]::WriteAllText($KeyFile, 'x'); (Invoke-Job (& $typed '' 'four plain words here')).text -match 'damaged' }
+} finally { Stop-Job $fake; Remove-Job $fake -Force; Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue }
 
 Write-Host "$script:passed passed, $script:failed failed"
 exit [int]($script:failed -gt 0)

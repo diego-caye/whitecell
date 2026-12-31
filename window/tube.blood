@@ -1,0 +1,84 @@
+/// The test tube. It fills while files are read; when the check-up ends the sample settles in layers, the most
+/// urgent at the bottom, as blood does in a centrifuge. Each layer is also the button that shows only its findings.
+namespace whitecell_window
+
+priv const TALL: f32 = 330.0
+priv const WIDE: f32 = 58.0
+/// No layer is thinner than its label.
+priv const LEAST: f32 = 40.0
+
+/// From top to bottom.
+priv const LAYERS: [whitecell.engine.Alarm; 5] = [.Kept, .Doubtful, .Weak, .Loose, .Published]
+
+/// How tall each layer is, for how many findings of each kind there are. They fill `tall` between them.
+pub fn heights(counts: [u64; 5], tall: f32, least: f32) -> [f32; 5] {
+    let total: u64 = 0
+    let kinds: u64 = 0
+    for c in counts { if c > 0 { total += c; kinds += 1 } }
+    let out: [f32; 5] = [0.0; 5]
+    if total == 0 { return out }
+    let free = tall - least * kinds.to_f32()
+    for i in 0..5u64 { if counts[i] > 0 { out[i] = least + free * counts[i].to_f32() / total.to_f32() } }
+    out
+}
+
+priv fn layer(mut v: ui.View<Msg>, i: u64, h: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color) })
+    v.col_ix(i, ui.Box { h: .Fixed { pt: h }, style: st }) { mut v => v.decorative() }
+}
+
+pub fn tube(s: State, mut v: ui.View<Msg>) {
+    let counts: [u64; 5] = [0; 5]
+    for i in 0..5u64 { counts[i] = s.hunt.count(LAYERS[i]) }
+    let settled = s.hunt.done && !s.choosing
+    let share: f32 = if s.task is .Hunt || !s.hunt.done && !s.choosing {
+        if s.hunt.ready && s.hunt.files > 0 { s.hunt.read.to_f32() / s.hunt.files.to_f32() } else { 0.04 }
+    } else { 0.0 }
+    let level = v.spring("level", if settled { 0.0 } else { share * (TALL - 24.0) }, motion.SETTLE)
+    let target = heights(counts, TALL - 24.0, LEAST)
+    let now: [f32; 5] = [0.0; 5]
+    for i in 0..5u64 { now[i] = v.spring("layer $i", if settled { target[i] } else { 0.0 }, motion.DRIFT) }
+    v.row("sample", ui.Box { h: .Fixed { pt: TALL + 14.0 }, gap: 0.0 }) { mut v =>
+        v.col("tube", ui.Box { w: .Fixed { pt: WIDE + 10.0 }, align: .Center }) { mut v =>
+            v.describe_image(if settled { "Test tube with ${s.hunt.groups.len()} findings in layers" } else { "Test tube" })
+            let cap = v.style(ui.Style { bg: .Some(ink()), radii: .Some(ui.CornerRadii { tl: 5.0, tr: 5.0, br: 2.0, bl: 2.0 }) })
+            v.rect("cap", ui.Box { w: .Fixed { pt: WIDE + 8.0 }, h: .Fixed { pt: 14.0 }, style: cap })
+            let round = ui.CornerRadii { tl: 0.0, tr: 0.0, br: WIDE / 2.0, bl: WIDE / 2.0 }
+            let wall = v.style(ui.Style { bg: .Some(paper()), border_w: 1.5, border: .Some(glass()), radii: .Some(round), clip_children: true, pad: ui.Insets.all(4.0) })
+            v.stack("glass", ui.Box { w: .Fixed { pt: WIDE }, h: .Fixed { pt: TALL }, style: wall }) { mut v =>
+                let inside = WIDE / 2.0 - 4.0
+                let sample = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: inside, bl: inside }), clip_children: true })
+                v.col("inside", ui.Box { h: .Fill, justify: .End, style: sample }) { mut v =>
+                    for i in 0..5u64 { if now[i] > 0.3 { layer(mut v, i, now[i], tone(LAYERS[i])) } }
+                    if level > 0.3 { layer(mut v, 9, level, blood()) }
+                }
+                let shine = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(paper(), 0.34)), radius: 2.5 })
+                v.col("light", ui.Box { pad: ui.Insets { left: 7.0, top: 12.0 } }) { mut v => v.rect("ray", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: TALL - 62.0 }, style: shine }) }
+            }
+        }
+        // As tall as the layers they name, so each label is next to its own.
+        v.col("names", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
+            if s.choosing {
+                v.row("hint", ui.Box { pad: ui.Insets { left: 14.0, bottom: 8.0 } }) { mut v => say(mut v, "t", "It fills while your files are read. Then it settles in layers, the most urgent at the bottom.", 12.5, ui.FACE_REGULAR, soft()) }
+            }
+            if settled {
+                for i in 0..5u64 {
+                    if counts[i] == 0 { continue }
+                    let here = s.only == Option<whitecell.engine.Alarm>.Some(LAYERS[i])
+                    let dim = s.only is .Some(_) && !here
+                    v.row_ix(i, ui.Box { h: .Fixed { pt: target[i] }, gap: 8.0, align: .Center }) { mut v =>
+                        let tick = v.style(ui.Style { bg: .Some(glass()) })
+                        v.rect("tick", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 1.0 }, style: tick })
+                        let look = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(8.0, 3.0), bg: .Some(if here { paper() } else { ui.Color.clear() }), hover_bg: .Some(paper()), opacity: if dim { 0.5 } else { 1.0 } })
+                        v.row("name", ui.Box { gap: 9.0, align: .Center, style: look }) { mut v =>
+                            v.on_click(.Only(LAYERS[i]))
+                            v.describe_click_label(if here { "Show all" } else { "Show only these" })
+                            tag(mut v, "n", "${counts[i]}", 20.0, HEAD, ink())
+                            say(mut v, "t", whitecell.record.alarm_label(LAYERS[i], counts[i]), 13.0, ui.FACE_REGULAR, ink())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

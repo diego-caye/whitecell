@@ -1,0 +1,114 @@
+/// A check-up as another program reads it: plain names, no whole key and only what is needed to act.
+namespace whitecell.cli
+
+/// The most places given with each finding in a list. `explain` gives them all.
+priv const PLACES: u64 = 5
+
+@derive(Eq, Show, std.Json)
+pub struct PlaceSeen { pub path: str, pub line: u64, pub code: str, pub kept_in_git: bool, pub sent_to: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Opinion { pub by: str, pub verdict: str, pub hurry: str, pub reason: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Finding {
+    pub n: u64
+    pub what: str
+    /// `key` or `risk`.
+    pub kind: str
+    pub urgency: str
+    /// How the key begins and its last four characters, or `""` for a risk.
+    pub masked: str
+    pub places: Vec<PlaceSeen>
+    pub more_places: u64
+    pub how_to_fix: str
+    pub page: str
+    pub opinion: Option<Opinion>
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Counts { pub sent_with_git: u64, pub left_behind: u64, pub weak_spot: u64, pub to_check: u64, pub in_its_place: u64 }
+
+@derive(Eq, Show, std.Json)
+pub struct Report {
+    /// The name of the check-up, to ask about it later.
+    pub check: str
+    pub by: str
+    pub when: str
+    pub paths: Vec<str>
+    pub files_read: u64
+    pub files_not_read: u64
+    pub counts: Counts
+    pub findings: Vec<Finding>
+    /// How many more there are after these.
+    pub more_findings: u64
+}
+
+/// The name other programs use for each kind.
+pub fn urgency_word(a: whitecell.engine.Alarm) -> str {
+    match a {
+        .Published => "sent_with_git"
+        .Loose => "left_behind"
+        .Weak => "weak_spot"
+        .Doubtful => "to_check"
+        .Kept => "in_its_place"
+    }
+}
+
+pub fn finding(h: whitecell.record.Hunt, i: u64, most: u64) -> Finding {
+    let g = h.groups[i]
+    let tip = whitecell.engine.advice(g.owner)
+    let places: Vec<PlaceSeen> = []
+    for k in g.spots {
+        if places.len() >= most { break }
+        places.push(PlaceSeen { path: h.spots[k].path.clone(), line: h.spots[k].line, code: h.spots[k].context.clone(), kept_in_git: h.spots[k].tracked, sent_to: h.spots[k].remote.clone() })
+    }
+    let more = g.spots.len() - places.len()
+    let opinion: Option<Opinion> = .None
+    if g.judged is .Some(j) { opinion = .Some(Opinion { by: j.by.clone(), verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() }) }
+    Finding {
+        n: i + 1, what: tip.name, kind: if whitecell.engine.is_risk(g.owner) { "risk" } else { "key" }, urgency: urgency_word(g.alarm)
+        masked: g.masked.clone(), places, more_places: more, how_to_fix: tip.fix, page: tip.page, opinion
+    }
+}
+
+/// The findings of a check-up, the most urgent first: `limit` of them from number `from`, and only of one urgency unless it is `""`.
+pub fn report(h: whitecell.record.Hunt, check: str, urgency: str, from: u64, limit: u64) -> Report needs { std.sys.Clock } {
+    let findings: Vec<Finding> = []
+    let more: u64 = 0
+    for i in 0..h.groups.len() {
+        if i + 1 < from || (urgency != "" && urgency_word(h.groups[i].alarm) != urgency) { continue }
+        if findings.len() < limit { findings.push(finding(h, i, PLACES)) } else { more += 1 }
+    }
+    Report {
+        check: check.clone(), by: h.who.clone(), when: whitecell.record.moment(h.at), paths: h.targets.clone(), files_read: h.read, files_not_read: h.unread + h.away
+        counts: Counts { sent_with_git: h.count(.Published), left_behind: h.count(.Loose), weak_spot: h.count(.Weak), to_check: h.count(.Doubtful), in_its_place: h.count(.Kept) }
+        findings, more_findings: more
+    }
+}
+
+/// The name of the check-up in a file.
+pub fn check_name(path: str) -> str { whitecell.engine.leaf(path).replace(".jsonl", "") }
+
+/// The file of a check-up by its name, or the newest one that ended for `""`. Only names of check-ups that exist will do.
+pub fn find_check(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    for path in whitecell.record.list_checks() {
+        if name != "" {
+            if check_name(path) == name { return .Some(path.clone()) }
+        } else if whitecell.record.load_check(path) is .Some(h) && h.done { return .Some(path.clone()) }
+    }
+    .None
+}
+
+/// Whole paths, so the record makes sense from any folder. Answers the first one that does not exist, if any.
+pub fn whole_paths(given: Vec<str>) -> (Vec<str>, str) needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for g in given {
+        let clean = g.trim().replace("\"", "")
+        if clean == "" { continue }
+        let full = if std.path.is_abs_in(std.path.host_flavor(), clean) { clean.clone() } else { (try std.path.resolve(clean)).ok() ?? clean.clone() }
+        if !(std.sys.Fs.exists(full) ?? false) { return ([], clean) }
+        out.push(std.path.normalize_in(std.path.host_flavor(), full))
+    }
+    (out, "")
+}
