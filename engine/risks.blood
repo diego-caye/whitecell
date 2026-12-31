@@ -1,0 +1,156 @@
+/// Finds risky lines in the code of a project: checks turned off, data left open, and text from
+/// outside that ends up running as an order. It goes line by line and prefers to miss a doubtful
+/// one over crying wolf.
+namespace whitecell.engine
+
+/// Longer lines are packed code, which nobody wrote by hand.
+priv const PACKED: u64 = 400
+/// The most risks told about one file.
+priv const MOST_RISKS: u64 = 50
+
+/// Whether a finding is a risk in the code and not a key.
+pub fn is_risk(o: Owner) -> bool {
+    match o {
+        .NoTls | .OpenData | .RunsInput | .BuiltCommand | .BuiltQuery | .UnsafeLoad | .WeakHash | .UnsignedPass => true
+        .RawHtml | .DebugOn | .AnyOrigin | .BlindRun | .LooseRights => true
+        _ => false
+    }
+}
+
+/// Whether a risk depends on the rest of the code, so it only deserves a look.
+priv fn is_mild(o: Owner) -> bool {
+    match o {
+        .RawHtml | .DebugOn | .AnyOrigin | .BlindRun | .LooseRights => true
+        _ => false
+    }
+}
+
+/// Folders with code nobody in the project wrote.
+priv const FOREIGN: [str; 9] = ["\\appdata\\", "\\.vscode\\", "\\extensions\\", "\\dist\\", "\\build\\", "\\out\\", "\\vendor\\", "\\third_party\\", "\\program files"]
+
+/// The kind of code in a file, or `""` if it is not code of a project worth checking.
+pub fn code_kind(path: str) -> str {
+    let p = std.text.lower(path).replace("/", "\\")
+    match place_of(path) {
+        .Project | .Settings | .Downloads => {}
+        _ => return ""
+    }
+    for f in FOREIGN { if p.contains(f) { return "" } }
+    let name = leaf(p)
+    if name.contains(".min.") || name.ends_with(".d.ts") { return "" }
+    if name == "dockerfile" || name.starts_with("dockerfile.") { return "sh" }
+    let e = ext(name)
+    if e == "json" { return if name.contains("rules") { "rules" } else { "" } }
+    if one_of(e, ["py", "js", "ts", "jsx", "tsx", "mjs", "cjs", "vue", "svelte", "html", "php", "rb", "go", "java", "kt", "cs", "rs", "sh", "ps1", "yml", "yaml", "sql", "rules"]) { return e }
+    ""
+}
+
+priv fn any(t: [u8], words: [str]) -> bool {
+    for w in words { if has(t, w) { return true } }
+    false
+}
+
+/// Whether `name` is called on its own, and not as part of another name: `exec(`, not `regex.exec(`.
+priv fn calls(t: [u8], name: str) -> bool {
+    let n: [u8] = name
+    let at = std.bytes.find(t, 0, t.len(), n)
+    while at < t.len() {
+        if at == 0 || !(word(t[at - 1]) || t[at - 1] == '.' || t[at - 1] == '$') { return true }
+        at = std.bytes.find(t, at + 1, t.len(), n)
+    }
+    false
+}
+
+/// Whether the line puts a text together with something else inside.
+priv fn is_glued(t: [u8]) -> bool {
+    if any(t, ["$${", "\" +", "' +", "+ \"", "+ '", "\"+", "'+", "\".format(", "'.format(", "\" . $$", "' . $$", "\".$$", "'.$$", "\" % ", "' % "]) { return true }
+    (calls(t, "f\"") || calls(t, "f'")) && has(t, "{")
+}
+
+priv fn is_comment(t: [u8]) -> bool {
+    let i: u64 = 0
+    while i < t.len() && (t[i] == ' ' || t[i] == '\t') { i += 1 }
+    let rest = t[i..]
+    for w in ["//", "#", "*", "/*", "--", "<!--", "rem ", "\"\"\""] { if begins(rest, 0, w) { return true } }
+    false
+}
+
+/// Where a web program finds what a visitor sent.
+priv const FROM_VISITOR: [str; 13] = [
+    "req.body", "req.query", "req.params", "request.args", "request.form", "request.values", "request.json", "request.get[", "request.post[", "request.get.get(", "request.post.get(", "searchparams.get(", "params[:",
+]
+priv const PHP_VISITOR: [str; 3] = ["$$_get", "$$_post", "$$_request"]
+
+/// Whether the line hands a text to the system's console.
+priv fn runs_command(t: [u8]) -> bool {
+    calls(t, "exec(") || calls(t, "execsync(") || calls(t, "shell_exec(") || calls(t, "system(") || calls(t, "passthru(")
+        || any(t, ["child_process.exec", "os.system(", "os.popen("]) || (has(t, "subprocess.") && has(t, "shell=true"))
+}
+
+priv fn has_query(t: [u8]) -> bool {
+    for quote in ["\"", "'", "`"] {
+        if has(t, "${quote}select ") && has(t, " from ") { return true }
+        if has(t, "${quote}insert into ") || has(t, "${quote}delete from ") { return true }
+        if has(t, "${quote}update ") && has(t, " set ") { return true }
+    }
+    false
+}
+
+/// What is wrong with one line, already in lower case.
+priv fn risk_in(t: [u8], kind: str) -> Option<Owner> {
+    if is_comment(t) { return .None }
+    if any(t, ["rejectunauthorized: false", "rejectunauthorized:false", "insecureskipverify: true", "_create_unverified_context", "danger_accept_invalid_certs(true)", "dangerousacceptanyservercertificatevalidator"]) { return .Some(.NoTls) }
+    if kind == "py" && any(t, ["verify=false", "verify = false"]) && any(t, ["requests.", "httpx.", "session.", "client"]) { return .Some(.NoTls) }
+    if has(t, "node_tls_reject_unauthorized") && any(t, ["=0", "= 0", "\"0\"", "'0'"]) { return .Some(.NoTls) }
+    if has(t, "curlopt_ssl_verifypeer") && any(t, ["false", ", 0"]) { return .Some(.NoTls) }
+
+    if kind == "rules" && has(t, "allow ") && has(t, "if true") { return .Some(.OpenData) }
+    if kind == "rules" && any(t, ["\".read\": true", "\".write\": true", "\".read\":true", "\".write\":true"]) { return .Some(.OpenData) }
+    if has(t, "disable row level security") { return .Some(.OpenData) }
+
+    let sent = any(t, FROM_VISITOR) || any(t, PHP_VISITOR)
+    if sent && (calls(t, "eval(") || has(t, "new function(") || runs_command(t)) { return .Some(.RunsInput) }
+    if kind == "php" && any(t, PHP_VISITOR) && (calls(t, "include") || calls(t, "require")) { return .Some(.RunsInput) }
+    if runs_command(t) && is_glued(t) { return .Some(.BuiltCommand) }
+    // These libraries take the pieces apart on their own.
+    if has_query(t) && is_glued(t) && !any(t, ["sql`", "sql<", "sql.raw`", "gql`"]) { return .Some(.BuiltQuery) }
+
+    if any(t, ["pickle.loads(", "yaml.unsafe_load(", "unserialize($$", "new binaryformatter("]) { return .Some(.UnsafeLoad) }
+    if kind == "py" && has(t, "yaml.load(") && !has(t, "loader") { return .Some(.UnsafeLoad) }
+    if any(t, ["md5(", "sha1(", "hashlib.md5", "hashlib.sha1", "createhash('md5')", "createhash(\"md5\")", "createhash('sha1')", "createhash(\"sha1\")"]) && any(t, ["passw", "pwd", "contrase"]) { return .Some(.WeakHash) }
+    if any(t, ["\"verify_signature\": false", "'verify_signature': false", "algorithms: [\"none\"]", "algorithms: ['none']", "algorithms=[\"none\"]", "algorithms=['none']"]) { return .Some(.UnsignedPass) }
+
+    // The usual way to give search engines their data, with nothing of the visitor in it.
+    if any(t, ["dangerouslysetinnerhtml", "v-html=", "mark_safe("]) && !has(t, "json.stringify(") { return .Some(.RawHtml) }
+    if has(t, ".innerhtml") && has(t, "=") && is_glued(t) { return .Some(.RawHtml) }
+    if kind == "py" && (begins(t, 0, "debug = true") || (has(t, ".run(") && has(t, "debug=true"))) { return .Some(.DebugOn) }
+    if has(t, "access-control-allow-origin") && any(t, ["\"*\"", "'*'", ": *"]) { return .Some(.AnyOrigin) }
+    if any(t, ["allow_origins=[\"*\"]", "allow_origins=['*']", "cors_allow_all_origins = true", "cors_origin_allow_all = true"]) { return .Some(.AnyOrigin) }
+    if one_of(kind, ["sh", "yml", "yaml"]) && any(t, ["curl ", "wget "]) && any(t, ["| sh", "|sh", "| bash", "|bash", "| sudo"]) { return .Some(.BlindRun) }
+    if kind == "ps1" && any(t, ["irm ", "iwr ", "invoke-webrequest", "invoke-restmethod"]) && any(t, ["| iex", "|iex", "invoke-expression"]) { return .Some(.BlindRun) }
+    if any(t, ["chmod 777", "chmod -r 777"]) || (one_of(kind, ["yml", "yaml"]) && has(t, "privileged: true")) { return .Some(.LooseRights) }
+    .None
+}
+
+/// Looks for risks in the lines that start in `d[from..to]`. Lines count from the start of `d`.
+/// Every risk of one kind has the same `value`, so the window shows them together.
+pub fn find_risks(d: [u8], from: u64, to: u64, kind: str, user: str, mut out: Vec<Hit>) {
+    let i = from
+    while i > 0 && i < to && d[i - 1] != '\n' { i += 1 }
+    if i >= to { return }
+    let line = 1 + std.bytes.count_byte(d[0..i], '\n')
+    let told: u64 = 0
+    while i < to {
+        let end = std.bytes.find_byte(d, i, d.len(), '\n')
+        if end - i >= 8 && end - i <= PACKED {
+            if risk_in(lowered(d[i..end]), kind) is .Some(owner) {
+                let shown = blank_out(redact(text_of(d[i..end]), user))
+                out.push(Hit { owner, value: "risk $owner", masked: "", line, context: tidy(shown.trim(), 400) })
+                told += 1
+                if told >= MOST_RISKS { return }
+            }
+        }
+        i = end + 1
+        line += 1
+    }
+}

@@ -1,0 +1,170 @@
+namespace whitecell.engine
+
+/// An invented key: a known beginning and `n` characters that look random. Never a real one, and
+/// never written whole here, so nobody takes this file for a leak.
+priv fn invent(mark: str, n: u64) -> str {
+    let letters: [u8] = "q7RkZ2mXv9TbLw4HsJd8NcYf3GpKa6VxEu5MrQtB"
+    let out = std.bytes.Bytes.new()
+    out.push_str(mark)
+    for i in 0..n { out.push_byte(letters[(i * 7 + 3) % 40]) }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn seek(text: str, depth: Depth) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    let d: [u8] = text
+    find_keys(d, 0, d.len(), depth, Sight { user: "ana", now: 1800000000 }, mut out)
+    out
+}
+
+test "each service is told apart by the beginning of its keys" {
+    let cases: [(str, u64, Owner); 16] = [
+        ("sk-ant-api03-", 90, .Anthropic), ("sk-ant-oat01-", 90, .ClaudePlan), ("sk-proj-", 60, .OpenAi), ("sk-or-v1-", 64, .OpenRouter), ("sk-", 32, .AnyAi), ("AIza", 35, .Google),
+        ("ghp_", 36, .Github), ("glpat-", 20, .Gitlab), ("sk_live_", 24, .Stripe), ("sk_test_", 24, .StripeTest), ("xoxb-", 50, .Slack), ("hf_", 34, .HuggingFace),
+        ("npm_", 36, .Npm), ("gsk_", 52, .Groq), ("APP_USR-", 70, .MercadoPago), ("GOCSPX-", 28, .GoogleApp),
+    ]
+    for (mark, n, owner) in cases {
+        let key = invent(mark, n)
+        let hits = seek("first line, año\nuse \"$key\" here\n", .None)
+        assert hits.len() == 1
+        assert hits[0].owner == owner
+        assert hits[0].value == key
+        assert hits[0].line == 2
+        // Neither what is shown nor its surroundings give the key away.
+        assert !hits[0].masked.contains(key[mark.len()..mark.len() + 10])
+        assert hits[0].context == "use \"[KEY]\" here"
+    }
+}
+
+test "every key of a file is found, also right after an escaped new line" {
+    let a = invent("ghp_", 36)
+    let b = invent("sk-ant-api03-", 80)
+    let hits = seek("{\"text\":\"look:\\n$a\\nand this \\\"$b\\\"\"}\nKEY=$a\n", .None)
+    assert hits.len() == 3
+    assert hits[0].value == a && hits[0].line == 1
+    assert hits[1].value == b && hits[1].owner == Owner.Anthropic
+    assert hits[2].value == a && hits[2].line == 2
+}
+
+test "examples and names that only look like keys are left alone" {
+    for text in [
+        "sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "AKIAIOSFODNN7EXAMPLE", "ghp_your0token0goes0here0abcdefghijklmnop12",
+        ".sk-cube-grid .sk-cube-delay-animation-1234567890-large {}", "mask-image-something-very-long-name-with-1-digit", "task_ghp_aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3z",
+        "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----",
+    ] { assert seek(text, .None).len() == 0 }
+}
+
+test "a private key counts once and only with real content" {
+    let body = invent("", 64)
+    let hits = seek("a\n-----BEGIN OPENSSH PRIVATE KEY-----\n$body\n$body\n-----END OPENSSH PRIVATE KEY-----\n", .None)
+    assert hits.len() == 1
+    assert hits[0].owner == Owner.PrivateKey && hits[0].line == 2
+    assert !hits[0].context.contains(body[..12]) && hits[0].masked == ""
+}
+
+test "an address counts when it carries a password for a server elsewhere" {
+    let hits = seek("DB=postgres://ana:Zx81kqPw2@db.mycompany.com:5432/x", .None)
+    assert hits.len() == 1
+    assert hits[0].owner == Owner.Address && hits[0].value == "Zx81kqPw2"
+    assert hits[0].context == "DB=postgres://[user]:[KEY]@db.mycompany.com:5432/x"
+    for text in [
+        "postgres://ana:Zx81kqPw2@localhost:5432/x", "redis://default:Zx81kqPw2@cache:6379", "http://user:password@proxy.net:80", "mysql://$${USER}:$${PASS}@db.net/x",
+        "https://docs.net/a:b/c@d.com", "http://someone:word@server.net",
+    ] { assert seek(text, .None).len() == 0 }
+}
+
+priv fn part(text: str) -> str { std.enc.base64_str(text, .UrlNoPad) }
+
+priv fn signed(claims: str) -> Vec<Hit> { seek("t=${part("{\"alg\":\"HS256\",\"typ\":\"JWT\"}")}.${part(claims)}.${invent("", 43)}", .None) }
+
+test "a signed token counts while it is valid and private" {
+    let live = signed("{\"sub\":\"1\",\"exp\":1900000000}")
+    assert live.len() == 1 && live[0].owner == Owner.Session
+    assert signed("{\"sub\":\"1\",\"exp\":1700000000}").len() == 0
+    assert signed("{\"role\":\"anon\",\"exp\":1900000000}").len() == 0
+    let service = signed("{\"role\":\"service_role\",\"exp\":1900000000}")
+    assert service.len() == 1 && service[0].owner == Owner.Supabase
+}
+
+test "a named value counts by how random it looks and where it is" {
+    assert seek("DB_PASSWORD=Green-Dog42\n", .Loose).len() == 1
+    assert seek("DB_PASSWORD=Green-Dog42\n", .Strict).len() == 0
+    assert seek("const apiKey = \"a8F3kq92LmXz01Pw\"", .Strict).len() == 1
+    assert seek("const apiKey = \"a8F3kq92LmXz01Pw\"", .None).len() == 0
+    for text in [
+        "password: $${DB_PASSWORD}", "token = get_token(1)", "password=changeme123", "passwordField: \"field-number-12345\"", "\"max_tokens\": \"16000abcdefgh1\"",
+        "secret: \"text/shared/01/password2.html\"", "password = os.environ[\"DB1\"]", "token: https://docs.net/a1b2c3d4",
+    ] { assert seek(text, .Loose).len() == 0 }
+}
+
+test "a password next to a known key is not told twice" {
+    let key = invent("sk-proj-", 60)
+    let hits = seek("OPENAI_API_KEY=$key\n", .Loose)
+    assert hits.len() == 1
+    assert hits[0].owner == Owner.OpenAi
+}
+
+test "other secrets on the same line stay hidden" {
+    let a = invent("ghp_", 36)
+    let hits = seek("ana C:\\Users\\ana\\x token=$a other=Zk29dMq01xLw77 end", .None)
+    assert hits.len() == 1
+    assert !hits[0].context.contains("ana") && !hits[0].context.contains("Zk29dMq01xLw77")
+}
+
+test "the place says how urgent a key is" {
+    assert place_of("C:\\Users\\ana\\proj\\.env") == Place.Settings
+    assert place_of("C:\\Users\\ana\\AppData\\Roaming\\Code\\User\\History\\1a2b\\x.py") == Place.History
+    assert place_of("C:\\Users\\ana\\.claude\\projects\\x\\1.jsonl") == Place.Chat
+    assert place_of("C:\\Users\\ana\\.claude\\.credentials.json") == Place.Store
+    assert place_of("C:\\Users\\ana\\.ssh\\id_ed25519") == Place.Store
+    assert place_of("C:\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt") == Place.Console
+    assert place_of("C:/Users/ana/Downloads/notes.txt") == Place.Downloads
+    assert place_of("D:\\stuff\\web\\app.js") == Place.Project
+    assert alarm_of(.Github, .Settings, true) == Alarm.Published
+    assert alarm_of(.Github, .Settings, false) == Alarm.Kept
+    assert alarm_of(.Github, .Chat, false) == Alarm.Loose
+    assert alarm_of(.Named, .Chat, true) == Alarm.Doubtful
+    assert place_of("D:\\lib\\test\\certdata\\key.pem") == Place.Trial
+    assert alarm_of(.PrivateKey, .Trial, true) == Alarm.Doubtful && alarm_of(.Github, .Trial, true) == Alarm.Published
+}
+
+test "programs, pictures and folders of libraries are not worth reading" {
+    for name in ["a.exe", "PHOTO.PNG", "x.tar", "package-lock.json"] { assert !worth_reading(name) }
+    for name in [".env", "notes.txt", "app.js", "id_rsa", "state.vscdb"] { assert worth_reading(name) }
+    assert is_dull("node_modules", false) && !is_dull("src", true)
+    // PowerShell keeps its history in a folder of the user called Windows.
+    assert is_dull("Windows", true) && !is_dull("Windows", false)
+}
+
+test "a password written by hand and what surrounds it are never shown" {
+    let hits = seek("contraseña: \"Green-Dog42\"", .Loose)
+    assert hits.len() == 1 && hits[0].masked == "" && !hits[0].context.contains("Green")
+}
+
+test "personal data is taken out of a text" {
+    let key = invent("ghp_", 36)
+    assert redact("k $key.", "marta") == "k [key hidden]"
+    assert redact("C:\\Users\\marta\\a\\b.exe", "marta") == "C:\\Users\\[user]\\a\\b.exe"
+    assert redact("mail marta@site.org now", "x") == "mail [email] now"
+    assert redact("mail marta@site.org now", "marta") == "mail [email] now"
+    assert redact("marta@2 and marta", "marta") == "[user]@2 and [user]"
+    assert redact("password = \"Green-Dog42\"", "x") == "password = \"[hidden]\""
+    assert !redact("-----BEGIN PRIVATE KEY-----\n${invent("", 64)}\n-----END PRIVATE KEY-----", "x").contains(invent("", 64)[..12])
+}
+
+test "what is not personal stays as it was" {
+    for text in ["npm i lodash@4.17.21 @babel/core", "C:\\Users\\Public\\a.exe", "martas y smartas", "año ñandú 你好", "token:e, secret:t", "https://discord.com/x", ""] {
+        assert redact(text, "marta") == text
+    }
+    // A very short account name would tear every word apart.
+    assert redact("al alba", "al") == "al alba"
+}
+
+test "text from others is cut and cannot turn the reading direction" {
+    assert tidy("a\u{202e}b\nc", 100) == "ab c"
+    let long = ""
+    for _ in 0..3000u64 { long.push("ñ") }
+    let short = tidy(long, 100)
+    assert short.len() <= 103 && short.ends_with("…")
+    assert tidy("plain ñ 你好", 100) == "plain ñ 你好"
+}

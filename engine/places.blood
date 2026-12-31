@@ -1,0 +1,117 @@
+/// What the place of a file says about a key in it, and which files are worth reading at all.
+namespace whitecell.engine
+
+/// `Store` is where a program keeps its own session on purpose.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Place { Settings, Store, History, Chat, Console, Downloads, Trash, Log, Temporary, Trial, Project }
+
+pub fn place_name(p: Place) -> str {
+    match p {
+        .Settings => "Settings file"
+        .Store => "Where its program keeps it"
+        .History => "Editor history"
+        .Chat => "AI chat"
+        .Console => "Console history"
+        .Downloads => "Downloads or desktop"
+        .Trash => "Recycle bin"
+        .Log => "Program log"
+        .Temporary => "Temporary files"
+        .Trial => "Tests or examples"
+        .Project => "Other files"
+    }
+}
+
+priv const STORES: [str; 13] = [
+    "\\.claude\\.credentials.json", "\\.aws\\credentials", "\\.docker\\config.json", "\\.kube\\config", "\\.git-credentials", "\\.npmrc", "\\.pypirc",
+    "\\github cli\\hosts.yml", "\\gh\\hosts.yml", "\\.codex\\auth.json", "\\.gemini\\", "\\gcloud\\", "\\.config\\anthropic\\",
+]
+priv const CHATS: [str; 9] = [
+    "\\.claude\\", "\\.codex\\", "\\.cursor\\", "\\.continue\\", "\\.aider", "\\claude\\local-agent-mode-sessions\\", "\\.windsurf\\", "\\copilot-chat\\", "\\chatsessions\\",
+]
+
+priv const TRIALS: [str; 8] = ["\\test\\", "\\tests\\", "\\testdata\\", "\\__tests__\\", "\\fixtures\\", "\\example\\", "\\examples\\", "\\samples\\"]
+
+/// Where a file is, from its whole path.
+pub fn place_of(path: str) -> Place {
+    let p = std.text.lower(path).replace("/", "\\")
+    let name = leaf(p)
+    for s in STORES { if p.contains(s) { return .Store } }
+    if p.contains("\\.ssh\\") { return .Store }
+    if p.contains("\\$$recycle.bin\\") { return .Trash }
+    if p.contains("\\user\\history\\") || p.contains("\\localhistory\\") || p.contains("\\.history\\") || p.contains("\\globalstorage\\") || p.contains("\\workspacestorage\\") { return .History }
+    if name.contains("consolehost_history") || name.ends_with("_history") { return .Console }
+    for c in CHATS { if p.contains(c) { return .Chat } }
+    let e = ext(name)
+    if e == "log" || p.contains("\\logs\\") { return .Log }
+    for t in TRIALS { if p.contains(t) { return .Trial } }
+    if is_settings(name) { return .Settings }
+    if p.contains("\\downloads\\") || p.contains("\\desktop\\") || p.contains("\\descargas\\") || p.contains("\\escritorio\\") { return .Downloads }
+    if p.contains("\\appdata\\local\\temp\\") { return .Temporary }
+    .Project
+}
+
+/// Whether a file is one of those made to hold keys, such as `.env`.
+pub fn is_settings(name: str) -> bool {
+    let n = std.text.lower(name)
+    if n == ".env" || n.starts_with(".env.") || n.ends_with(".env") { return true }
+    one_of(ext(n), ["env", "ini", "conf", "cfg", "properties", "toml", "pem", "key", "ppk", "ovpn", "tfvars"]) || one_of(n, ["credentials", "credentials.json", "secrets.json", "appsettings.json", "local.settings.json", ".npmrc", ".pypirc", "docker-compose.yml", "docker-compose.yaml"])
+}
+
+/// How hard to look in a file for passwords without a known shape.
+pub fn depth_of(path: str) -> Depth {
+    let name = std.text.lower(leaf(path))
+    if one_of(name, ["package.json", "composer.json", "tsconfig.json"]) { return .None }
+    if is_settings(name) || one_of(ext(name), ["yml", "yaml", "txt", "md", "bat", "cmd", "ps1", "sh", "config", "xml"]) { return .Loose }
+    if one_of(ext(name), ["py", "js", "ts", "jsx", "tsx", "mjs", "cjs", "java", "kt", "cs", "go", "rs", "rb", "php", "json", "dart", "swift", "vue", "sql", "ipynb", "blood"]) { return .Strict }
+    .None
+}
+
+/// Folders of libraries, caches and Windows: huge, and nobody leaves a key there by hand.
+priv const DULL: [str; 35] = [
+    "node_modules", "site-packages", "__pycache__", ".venv", "venv", ".git", ".hg", ".svn", "bower_components", "target", ".gradle", ".m2", ".cargo", ".rustup", ".nuget",
+    ".next", ".nuxt", ".turbo", ".tox", ".mypy_cache", ".pytest_cache", ".terraform", "pods",
+    "cache", "caches", "code cache", "gpucache", "cacheddata", "cachedextensionvsixs", "cache_data", "cachestorage", "scriptcache", "dawncache", "windowsapps", "windows defender",
+]
+/// Only at the top of a disk: people's own folders hold others with these names.
+priv const SYSTEM: [str; 5] = ["windows", "program files", "program files (x86)", "system volume information", "recovery"]
+
+/// Whether to pass over a folder. `top` is whether it hangs straight from a disk.
+pub fn is_dull(folder: str, top: bool) -> bool {
+    let name = std.text.lower(folder)
+    one_of(name, DULL) || (top && one_of(name, SYSTEM))
+}
+
+/// Kinds of file that hold no readable text.
+priv const BINARY: [str; 78] = [
+    "exe", "dll", "sys", "pdb", "lib", "obj", "o", "a", "so", "dylib", "node", "wasm", "pyc", "pyd", "class", "msi", "cab", "msix", "appx", "ocx", "mui", "cat", "etl", "evtx",
+    "png", "jpg", "jpeg", "gif", "webp", "ico", "icns", "bmp", "svg", "tif", "tiff", "psd", "heic", "avif", "mp3", "mp4", "m4a", "m4v", "mov", "mkv", "avi", "wav", "ogg", "opus", "flac", "webm",
+    "zip", "7z", "rar", "gz", "tgz", "xz", "bz2", "zst", "br", "tar", "jar", "whl", "nupkg", "vsix", "iso", "vdi", "vmdk", "vhd", "vhdx",
+    "ttf", "otf", "woff", "woff2", "eot", "pdf", "asar", "safetensors", "gguf",
+]
+
+/// Whether a file is worth opening, from its name alone.
+pub fn worth_reading(name: str) -> bool {
+    if one_of(ext(name), BINARY) { return false }
+    // Lists of downloaded libraries, full of sums that look like keys.
+    !one_of(std.text.lower(name), ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "cargo.lock", "composer.lock", "uv.lock", "bun.lock"])
+}
+
+/// Binary files that keep whole texts inside, such as an editor's database.
+pub fn is_database(name: str) -> bool { one_of(ext(name), ["vscdb", "sqlite", "sqlite3", "db", "ldb", "backup"]) }
+
+/// What to do first. `Published` keys may already be in someone else's hands; `Weak` is a risk in
+/// the code.
+@derive(Copy, Eq, Ord, Show, std.Json)
+pub enum Alarm { Doubtful, Kept, Weak, Loose, Published }
+
+/// How urgent one finding in one file is. `shared` is whether git sends that file to a server.
+pub fn alarm_of(o: Owner, p: Place, shared: bool) -> Alarm {
+    if is_risk(o) { return if is_mild(o) { .Doubtful } else { .Weak } }
+    if o == Owner.Named || o == Owner.Session { return .Doubtful }
+    // Programs that encrypt are tested with private keys made up for it.
+    if o == Owner.PrivateKey && p == Place.Trial { return .Doubtful }
+    if o == Owner.StripeTest { return .Kept }
+    if shared { return .Published }
+    if p == Place.Store || p == Place.Settings { return .Kept }
+    .Loose
+}

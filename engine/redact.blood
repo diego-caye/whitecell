@@ -1,0 +1,172 @@
+/// Takes personal data out of a text before it leaves this computer: user names, e-mail addresses,
+/// passwords and keys. When in doubt it hides, because what is lost is only a detail of the file.
+namespace whitecell.engine
+
+priv const TOKENS: [str; 13] = [
+    "sk-ant-", "sk-proj-", "sk-", "ghp_", "gho_", "github_pat_", "AKIA", "AIza", "sk_live_", "xoxb-", "xoxp-", "eyJ", "glpat-",
+]
+priv const TOKEN_MIN: u64 = 16
+/// What follows these is the secret part of an address that receives data. The address itself stays.
+priv const CHANNELS: [str; 2] = ["api/webhooks/", "telegram.org/bot"]
+priv const SECRET_NAMES: [str; 9] = ["password", "passwd", "contraseña", "secret", "token", "api_key", "apikey", "api-key", "pwd"]
+priv const HOMES: [str; 5] = ["\\users\\", "\\\\users\\\\", "/users/", "/home/", "\\documents and settings\\"]
+
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+priv fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128 }
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Whether `w`, given in lower case, is at `at`.
+priv fn here(d: [u8], at: u64, w: [u8]) -> bool {
+    if at + w.len() > d.len() { return false }
+    for i in 0..w.len() { if lower(d[at + i]) != w[i] { return false } }
+    true
+}
+
+priv fn here_exact(d: [u8], at: u64, w: [u8]) -> bool {
+    at + w.len() <= d.len() && std.bytes.eq(d[at..at + w.len()], w)
+}
+
+priv fn put(mut out: Vec<u8>, text: str) {
+    let raw: [u8] = text
+    for i in 0..raw.len() { out.push(raw[i]) }
+}
+
+/// Where a folder or value that starts at `from` ends.
+priv fn value_end(d: [u8], from: u64, most: u64) -> u64 {
+    let i = from
+    while i < d.len() && i - from < most {
+        let c = d[i]
+        if c == '\\' || c == '/' || c == '"' || c == '\'' || c == '`' || c == '<' || c == '>' || c == '|' || c == ';' || c < 32 { break }
+        i += 1
+    }
+    i
+}
+
+priv fn address_char(c: u8) -> bool { letter(c) || digit(c) || c == '.' || c == '_' || c == '-' || c == '+' }
+
+/// The end of the domain after an `@`, or `0` when it is not an e-mail address, as in `lib@1.2.3`.
+priv fn domain_end(d: [u8], from: u64) -> u64 {
+    let i = from
+    let dot: u64 = 0
+    while i < d.len() && (letter(d[i]) || digit(d[i]) || d[i] == '.' || d[i] == '-') {
+        if d[i] == '.' { dot = i }
+        i += 1
+    }
+    if dot <= from || dot + 2 >= i || !letter(d[dot + 1]) { return 0 }
+    i
+}
+
+/// The start and end of what is assigned to a name that ends at `at`, as in `"token": "value"`.
+priv fn assigned(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let i = at
+    if i < d.len() && (d[i] == '"' || d[i] == '\'') { i += 1 }
+    while i < d.len() && d[i] == ' ' { i += 1 }
+    if i >= d.len() || (d[i] != '=' && d[i] != ':') { return .None }
+    i += 1
+    while i < d.len() && d[i] == ' ' { i += 1 }
+    if i >= d.len() { return .None }
+    let quote = d[i]
+    if quote == '"' || quote == '\'' {
+        let end = i + 1
+        while end < d.len() && d[end] != quote && d[end] >= 32 { end += 1 }
+        return if end - i > 4 { .Some((i + 1, end)) } else { .None }
+    }
+    let end = i
+    while end < d.len() && (word(d[end]) || d[end] == '$' || d[end] == '!' || d[end] == '#' || d[end] == '@' || d[end] == '%' || d[end] == '.' || d[end] == '*') { end += 1 }
+    if end - i >= 6 { .Some((i, end)) } else { .None }
+}
+
+/// Answers `text` without personal data. `user` is the name of the Windows account.
+pub fn redact(text: str, user: str) -> str {
+    let d: [u8] = text
+    let me_text = std.text.lower(user.trim())
+    let me: [u8] = me_text
+    let out = Vec.with_capacity<u8>(d.len())
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        let starts = i == 0 || !word(d[i - 1])
+        if c == '-' && here_exact(d, i, "-----BEGIN ") {
+            let close = std.bytes.find(d, i + 11, d.len(), "-----END ")
+            let head = std.bytes.find(d, i, d.len(), "PRIVATE KEY")
+            if head < i + 60 {
+                put(mut out, "[private key hidden]")
+                i = close
+                continue
+            }
+        }
+        if c == '\\' || c == '/' {
+            let jumped = false
+            for h in HOMES {
+                let w: [u8] = h
+                if !here(d, i, w) { continue }
+                for k in 0..w.len() { out.push(d[i + k]) }
+                let from = i + w.len()
+                let end = value_end(d, from, 64)
+                let shared = here(d, from, "public") || here(d, from, "default") || (from < d.len() && (d[from] == '%' || d[from] == '$'))
+                if end > from && !shared { put(mut out, "[user]"); i = end } else { i = from }
+                jumped = true
+                break
+            }
+            if jumped { continue }
+        }
+        if c == '@' {
+            let end = domain_end(d, i + 1)
+            let had: u64 = 0
+            while end > 0 && out.len() > 0 && address_char(out[out.len() - 1]) { let _ = try out.pop(); had += 1 }
+            if had > 0 { put(mut out, "[email]"); i = end; continue }
+        }
+        if starts {
+            let after = i + me.len()
+            // An address that begins with the account's name goes whole, further on.
+            let mail = after < d.len() && d[after] == '@' && domain_end(d, after + 1) > 0
+            if me.len() >= 3 && !mail && here(d, i, me) && (after >= d.len() || !word(d[after])) {
+                put(mut out, "[user]")
+                i += me.len()
+                continue
+            }
+            let hidden = false
+            for t in TOKENS {
+                let w: [u8] = t
+                if !here_exact(d, i, w) || run_len(d, i + w.len()) < TOKEN_MIN { continue }
+                put(mut out, "[key hidden]")
+                i += w.len()
+                // A signed token has several parts joined by dots.
+                while i < d.len() && (word(d[i]) || d[i] == '.') { i += 1 }
+                hidden = true
+                break
+            }
+            if hidden { continue }
+        }
+        let known = false
+        for name in CHANNELS {
+            let w: [u8] = name
+            if !here(d, i, w) { continue }
+            for k in 0..w.len() { out.push(d[i + k]) }
+            i += w.len()
+            let from = i
+            while i < d.len() && (word(d[i]) || d[i] == '/' || d[i] == ':') { i += 1 }
+            if i > from { put(mut out, "[hidden]") }
+            known = true
+            break
+        }
+        if known { continue }
+        for name in SECRET_NAMES {
+            let w: [u8] = name
+            if !here(d, i, w) { continue }
+            if assigned(d, i + w.len()) is .Some((from, to)) {
+                for k in i..from { out.push(d[k]) }
+                put(mut out, "[hidden]")
+                i = to
+                known = true
+            }
+            break
+        }
+        if known { continue }
+        out.push(c)
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}

@@ -1,0 +1,69 @@
+/// Byte-level text helpers shared by the whole search.
+namespace whitecell.engine
+
+pub fn has(hay: [u8], needle: str) -> bool {
+    let n: [u8] = needle
+    if n.len() == 0 || n.len() > hay.len() { return false }
+    std.bytes.find(hay, 0, hay.len(), n) < hay.len()
+}
+
+/// Lower-cases ASCII and leaves everything else alone.
+pub fn lowered(src: [u8]) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(src.len())
+    for i in 0..src.len() { out.push(lower(src[i])) }
+    out
+}
+
+/// The last path component, for either slash.
+pub fn leaf(path: str) -> str {
+    let b: [u8] = path
+    let at: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == '/' || b[i] == '\\' { at = i + 1 }
+    }
+    let tail: view str = path[at..]
+    tail.to_owned()
+}
+
+/// The lower-case extension without its dot, or `""`.
+pub fn ext(name: str) -> str {
+    let b: [u8] = name
+    let at: u64 = b.len()
+    for i in 0..b.len() {
+        if b[i] == '.' { at = i + 1 }
+    }
+    let tail: view str = name[at..]
+    std.text.lower(tail)
+}
+
+pub fn one_of(x: str, options: [str]) -> bool {
+    for o in options { if x == o { return true } }
+    false
+}
+
+/// Makes text written by others fit to show: one line, no more than `most` bytes and without the
+/// marks that turn the reading direction around.
+pub fn tidy(text: str, most: u64) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let n = std.text.scalar_at(text, at)
+        let b: [u8] = text
+        at += std.text.scalar_len(b[at])
+        if n < 32 || n == 127 || (n >= 0x80 && n < 0xa0) { out.push(" "); continue }
+        if (n >= 0x200b && n <= 0x200f) || (n >= 0x2028 && n <= 0x202e) || (n >= 0x2060 && n <= 0x2069) || n == 0xfeff { continue }
+        if out.len() + 4 > most { out.push("…"); return out }
+        std.text.push_scalar(mut out, n)
+    }
+    out
+}
+
+priv fn word(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+priv fn run_len(d: [u8], from: u64) -> u64 {
+    let i = from
+    while i < d.len() && word(d[i]) { i += 1 }
+    i - from
+}

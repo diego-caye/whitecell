@@ -1,0 +1,104 @@
+namespace whitecell.host
+
+/// An invented key, built here so this file holds none.
+priv fn invent() -> str {
+    let letters: [u8] = "q7RkZ2mXv9TbLw4HsJd8NcYf3GpKa6VxEu5MrQtB"
+    let out = std.bytes.Bytes.new()
+    out.push_str("ghp_")
+    for i in 0..36 { out.push_byte(letters[(i * 7 + 3) % 40]) }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn sight() -> whitecell.engine.Sight { whitecell.engine.Sight { user: "ana", now: 0 } }
+
+test "a key cut by the end of a piece is found once, on its line" {
+    provide { std.sys.MemFs } {
+        let key = invent()
+        // Around every place where one piece ends and the next begins.
+        for start in [FIRST - 20, FIRST - SEAM - 3, FIRST - SEAM, FIRST + PIECE - 10, FIRST + PIECE - SEAM - 39] {
+            let text = std.bytes.Bytes.new()
+            while text.len() + 40 < start { text.push_str("one more line of filler, nothing else\n") }
+            while text.len() < start { text.push_byte(' ') }
+            let line = std.bytes.count_byte(text, '\n') + 1
+            text.push_str(key)
+            for _ in 0..3000 { text.push_str("\nmore text after it") }
+            std.sys.Fs.write("/a.log", text.view_of().to_vec())?
+            let got = read_keys("/a.log", sight())
+            assert got.hits.len() == 1
+            assert got.hits[0].value == key
+            assert got.hits[0].line == line
+            assert got.bytes == text.len()
+        }
+    }
+}
+
+test "UTF-16 text is read and binary files are not" {
+    provide { std.sys.MemFs } {
+        let key = invent()
+        let raw: [u8] = "my key\n$key\n"
+        let wide: Vec<u8> = [0xff, 0xfe]
+        for i in 0..raw.len() { wide.push(raw[i]); wide.push(0) }
+        std.sys.Fs.write("/note.txt", wide)?
+        let got = read_keys("/note.txt", sight())
+        assert got.hits.len() == 1 && got.hits[0].context == "[KEY]" && got.hits[0].value == key && got.hits[0].line == 2
+        // Without its mark it is just a file with zeros in it.
+        std.sys.Fs.write("/note.odd", wide[2..].to_vec())?
+        assert read_keys("/note.odd", sight()).hits.len() == 0
+        assert read_keys("/missing", sight()).unread
+    }
+}
+
+test "a binary database is searched for whole keys" {
+    provide { std.sys.MemFs } {
+        let key = invent()
+        let raw: [u8] = "SQLite format 3\u{0}\u{1}\u{2}{\"t\":\"$key\"}\u{0}"
+        std.sys.Fs.write("/state.vscdb", raw.to_vec())?
+        assert read_keys("/state.vscdb", sight()).hits.len() == 1
+    }
+}
+
+test "git's list names whole files only" {
+    // A header of 12 bytes and, for each file, 60 bytes, the length of its name in two and the name.
+    let index: Vec<u8> = Vec.filled(12, 0)
+    for name in ["src/app.env", "other/.env"] {
+        for _ in 0..60 { index.push(9) }
+        let raw: [u8] = name
+        index.push(0)
+        index.push(raw.len().to_u8())
+        for i in 0..raw.len() { index.push(raw[i]) }
+        for _ in 0..4 { index.push(0) }
+    }
+    assert index_has(index, "src/app.env") && index_has(index, "other/.env")
+    for name in ["app.env", ".env", "src/app", "src/app.env.local"] { assert !index_has(index, name) }
+}
+
+test "a project's server is told without the key it may carry" {
+    assert remote_of("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/ana/web.git\n") == "https://github.com/ana/web.git"
+    assert remote_of("[remote \"origin\"]\n\turl = https://ana:abc@github.com/ana/web.git\n") == "https://github.com/ana/web.git"
+    assert remote_of("[remote \"origin\"]\n\turl = git@github.com:ana/web.git\n") == "git@github.com:ana/web.git"
+    assert remote_of("[core]\n\tbare = false\n") == ""
+}
+
+test "what a key search tells survives the trip through a line of text" {
+    let spot = Spot {
+        id: 3, owner: .Github, masked: "ghp_…QtB1", path: "C:\\Año\\\"x\".env", line: 9, context: "a=[KEY]"
+        place: .Settings, alarm: .Published, tracked: true, remote: "https://github.com/ana/web.git"
+    }
+    for e in [KeyEvent.Key { spot }, KeyEvent.Read { files: 1, bytes: 2 }, KeyEvent.Finish] {
+        assert decode<KeyEvent>(std.json.encode(e)) == Option<KeyEvent>.Some(e.clone())
+    }
+}
+
+test "the code of a project is checked for risks and for keys in one reading" {
+    provide { std.sys.MemFs } {
+        let key = invent()
+        std.sys.Fs.make_dir_all("/web")?
+        std.sys.write_text("/web/app.py", "import requests\ntoken = \"$key\"\nrequests.get(u, verify=False)\n")?
+        let got = read_keys("/web/app.py", sight())
+        assert got.hits.len() == 2 && got.hits[0].value == key && got.hits[0].line == 2
+        assert got.hits[1].owner == whitecell.engine.Owner.NoTls && got.hits[1].line == 3
+        // A note that talks about code is not code.
+        std.sys.write_text("/web/notes.md", "requests.get(u, verify=False)\n")?
+        assert read_keys("/web/notes.md", sight()).hits.len() == 0
+    }
+}

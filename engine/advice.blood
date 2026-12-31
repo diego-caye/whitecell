@@ -1,0 +1,64 @@
+/// What each finding means and how to cure it.
+namespace whitecell.engine
+
+/// `page` is where a key is changed or a risk explained, or `""` when that depends on whose it is.
+pub struct Advice { pub name: str, pub page: str, pub fix: str }
+
+priv fn tip(name: str, page: str, fix: str) -> Advice {
+    Advice { name: name.clone(), page: page.clone(), fix: fix.clone() }
+}
+
+priv const RENEW: str = "Create a new one, put it where it is needed and delete the old one on the service's page."
+
+pub fn advice(o: Owner) -> Advice {
+    match o {
+        .Anthropic => tip("Anthropic key", "https://platform.claude.com/settings/keys", RENEW)
+        .ClaudePlan => tip("Claude plan session", "https://claude.ai/settings", "Whoever has it uses up your plan's limit. Close that session in your Claude account settings and create another if you need it.")
+        .OpenAi => tip("OpenAI key", "https://platform.openai.com/api-keys", RENEW)
+        .AnyAi => tip("DeepSeek, OpenAI or other AI key", "https://platform.deepseek.com/api_keys", "DeepSeek, OpenAI and others use this shape. Find where you created it, delete it there and make a new one.")
+        .OpenRouter => tip("OpenRouter key", "https://openrouter.ai/settings/keys", RENEW)
+        .Groq => tip("Groq key", "https://console.groq.com/keys", RENEW)
+        .Xai => tip("xAI key", "https://console.x.ai", RENEW)
+        .Perplexity => tip("Perplexity key", "https://www.perplexity.ai/settings/api", RENEW)
+        .Replicate => tip("Replicate key", "https://replicate.com/account/api-tokens", RENEW)
+        .HuggingFace => tip("Hugging Face key", "https://huggingface.co/settings/tokens", RENEW)
+        .Google => tip("Google key", "https://console.cloud.google.com/apis/credentials", "A Firebase key in a web page is meant to be seen: check that it only works from your domain. If it is for Gemini, Maps or another paid service, create a new one and delete this one.")
+        .GoogleApp => tip("Google app secret", "https://console.cloud.google.com/apis/credentials", "Open the OAuth client it belongs to, add a new secret and delete this one.")
+        .Aws => tip("Amazon AWS key", "https://console.aws.amazon.com/iam/home#/security_credentials", "This is the identifier; the secret half is usually right next to it. Turn the pair off, create another and then delete it.")
+        .DigitalOcean => tip("DigitalOcean key", "https://cloud.digitalocean.com/account/api/tokens", RENEW)
+        .Supabase => tip("Supabase service key", "https://supabase.com/dashboard", "This key skips every permission of your database. Change it in your project's settings, under API keys.")
+        .Github => tip("GitHub key", "https://github.com/settings/tokens", "Delete it in GitHub's settings. If a program was using it, sign in to that program again.")
+        .Gitlab => tip("GitLab key", "https://gitlab.com/-/user_settings/personal_access_tokens", RENEW)
+        .Npm => tip("npm key", "https://www.npmjs.com/settings/~/tokens", RENEW)
+        .Pypi => tip("PyPI key", "https://pypi.org/manage/account/token/", RENEW)
+        .Stripe => tip("Stripe key", "https://dashboard.stripe.com/apikeys", "It moves real money. Change it in Stripe's dashboard, which can keep the old one working for as long as you choose.")
+        .StripeTest => tip("Stripe test key", "https://dashboard.stripe.com/test/apikeys", "It only works in test mode: it moves no money.")
+        .MercadoPago => tip("Mercado Pago key", "https://www.mercadopago.com/developers/panel/app", "It moves real money. Open your application, go to its production credentials and renew them.")
+        .Shopify => tip("Shopify key", "https://admin.shopify.com", "Uninstall the custom app that created it and install it again: Shopify will give you a new one.")
+        .Slack => tip("Slack key", "https://api.slack.com/apps", "Open the app it belongs to and renew its keys.")
+        .Discord => tip("Discord secret address", "", "Whoever has it can write in that channel. Delete it in the channel's settings, under Integrations, Webhooks.")
+        .Telegram => tip("Telegram bot key", "https://t.me/BotFather", "Send /revoke to BotFather and choose the bot: it will give you a new one.")
+        .SendGrid => tip("SendGrid key", "https://app.sendgrid.com/settings/api_keys", RENEW)
+        .Notion => tip("Notion key", "https://www.notion.so/profile/integrations", "Open the integration and renew its key.")
+        .Linear => tip("Linear key", "https://linear.app/settings/account/security", RENEW)
+        .Figma => tip("Figma key", "https://www.figma.com/settings", RENEW)
+        .Postman => tip("Postman key", "https://go.postman.co/settings/me/api-keys", RENEW)
+        .PrivateKey => tip("Private key", "", "It opens servers or signs in your name. Make a new pair, remove the old one wherever it is accepted, and keep this one out of projects and copies.")
+        .Address => tip("Database password", "", "The address has the user and the password inside. Change the password on the server and write the address only in a file nobody shares.")
+        .Session => tip("Saved session", "", "It is the pass of a session that has not expired yet. Sign out of that service so it stops working.")
+        .Named => tip("Possible password", "", "It is next to a name such as `password` or `token`. Check whether it is real; if it is, change it where it is used.")
+        .NoTls => tip("Certificate checks turned off", "https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html", "Anyone on the same network can pose as the server and read or change what is sent. Turn the check back on; if the server has its own certificate, add that certificate instead.")
+        .OpenData => tip("Data open to everyone", "", "This rule lets anyone read or write, without signing in. Allow only the signed-in user, and only their own data.")
+        .RunsInput => tip("Runs what a visitor sends", "https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html", "A visitor can make your server run anything. Do not run that text: compare it with a list of allowed values and call the right function yourself.")
+        .BuiltCommand => tip("System command put together with text", "https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html", "If any piece comes from outside, it can add its own commands. Pass the program and its arguments as a list, without going through the console.")
+        .BuiltQuery => tip("Database query put together with text", "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html", "If any piece comes from outside, it can read or delete the whole database. Use parameters (`?` or `$$1`) and pass the values apart.")
+        .UnsafeLoad => tip("Opens data that can run code", "https://cheatsheetseries.owasp.org/cheatsheets/Deserialization_Cheat_Sheet.html", "This format runs code while it is opened. Use JSON for data that comes from outside, or the safe version, such as `yaml.safe_load`.")
+        .WeakHash => tip("Passwords with a weak hash", "https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html", "MD5 and SHA-1 are so fast that stolen passwords are guessed in no time. Use Argon2, scrypt or bcrypt.")
+        .UnsignedPass => tip("Session signature not checked", "https://cheatsheetseries.owasp.org/cheatsheets/JSON_Web_Token_for_Java_Cheat_Sheet.html", "Without that check, anyone can write their own pass and sign in as another user. Check the signature and name the algorithm you accept.")
+        .RawHtml => tip("Text shown as HTML", "https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html", "If a visitor can write that text, they can run code in other people's pages. Show it as plain text, or clean it first with a library such as DOMPurify.")
+        .DebugOn => tip("Debug mode on", "", "On a public server it shows your code and lets others run theirs. Turn it off there, for example by reading it from the environment.")
+        .AnyOrigin => tip("Open to any website", "", "Any page can ask this server for data. That is fine for a public service; if it has accounts, list only your own sites.")
+        .BlindRun => tip("Runs what it downloads", "", "If that address changes hands, so does this computer. Pin a version and check the sum of the file before running it.")
+        .LooseRights => tip("Too many permissions", "https://cheatsheetseries.owasp.org/cheatsheets/Docker_Security_Cheat_Sheet.html", "Every user or program can change this, or the container can take over the whole computer. Give only the permission it needs.")
+    }
+}

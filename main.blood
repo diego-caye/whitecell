@@ -1,0 +1,64 @@
+/// WhiteCell: finds forgotten keys and risky code in the files of a project. Opens the window, with any paths given
+/// already chosen; `--scan PATH...` prints what was found, with the keys masked; `--job` is how the window starts
+/// its background jobs.
+namespace whitecell
+
+priv fn rest(args: Vec<str>, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..args.len() { out.push(args[i].clone()) }
+    out
+}
+
+priv fn job(args: Vec<str>) -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    if args.len() < 4 { return 2 }
+    let out = args[2].clone()
+    try {
+        if args[1] == "keys" {
+            if args.len() < 7 { return 2 }
+            let roots: Vec<str> = []
+            let list = std.sys.Fs.read_text(args[3])?
+            for line in list.lines() { if !line.is_empty() { roots.push(line.clone()) } }
+            whitecell.host.hunt(roots, out, std.num.parse_u64(args[4])?, std.num.parse_u64(args[5])?, std.num.parse_u64(args[6])?)?
+        } else {
+            whitecell.host.run_script(args[3], rest(args, 4), out)?
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+        std.Malformed { .. } => 1
+        std.Overflow { .. } => 1
+    }
+}
+
+/// Goes through files and prints what was found, with the keys masked, so another program, such as
+/// Claude Code, can work with it without ever seeing one. Answers 1 if there is any, 0 if there is none and 2 if it failed.
+priv fn scan(roots: Vec<str>) -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let me = std.sys.Process.pid().to_u64()
+    let dir = whitecell.host.work_dir()
+    let out = whitecell.host.join(dir, "$me-console.jsonl")
+    let found = whitecell.app.Hunt {}
+    let ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        whitecell.host.hunt(roots, out, 0, 0, me)?
+        let text = std.sys.Fs.read_text(out)?
+        for line in text.lines() { if whitecell.host.decode<whitecell.host.KeyEvent>(line) is .Some(e) { found.take_event(e.clone()) } }
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+        std.Malformed { .. } => false
+    }
+    let _ = try std.sys.Fs.remove(out)
+    if !ok || !found.finished { return 2 }
+    found.settle()
+    let _ = try std.sys.Stdio.write_out(found.as_text(std.time.format_rfc3339(std.sys.Clock.wall())))
+    if found.groups.len() > 0 { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, whitecell.host.Attributes } {
+        let args = std.os.args()
+        if args.len() > 0 && args[0] == "--job" { return job(args) }
+        if args.len() > 1 && args[0] == "--scan" { return scan(rest(args, 1)) }
+        whitecell.app.open(args)
+    }
+}

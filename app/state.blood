@@ -1,0 +1,93 @@
+/// What the window remembers, and the plain rules that change it. No disk or process access here.
+namespace whitecell.app
+
+/// The background job in progress. Only one runs at a time.
+@derive(Copy, Eq, Show)
+pub enum Task { Idle, Folder, Hunt, Triage }
+
+@derive(Eq, Show)
+pub enum Msg {
+    Home
+    Pick
+    Type { text: str }
+    AddTyped
+    Drop(u64)
+    Start
+    Stop
+    Tick
+    Only(Option<whitecell.engine.Alarm>)
+    Open(u64)
+    Reveal(u64)
+    OpenPage(u64)
+    Ask
+    Save
+    Forget
+}
+
+pub struct State {
+    pub hunt: Hunt = Hunt {}
+    pub typed: str = ""
+    pub notice: str = ""
+
+    pub task: Task = .Idle
+    pub pid: u64 = 0
+    pub serial: u64 = 0
+    /// The file the job writes, how much of it was read, and an unfinished last line.
+    pub out: str = ""
+    pub read_to: u64 = 0
+    pub tail: str = ""
+    pub silent: u64 = 0
+    pub crashes: u64 = 0
+
+    /// Whether there is an encrypted API key, and whether the user already asked once to delete it.
+    pub has_key: bool = false
+    pub forgetting: bool = false
+}
+
+pub fn State.busy(s: State) -> bool { !(s.task is .Idle) }
+
+/// Splits what the job wrote into whole lines and keeps the rest for later.
+pub fn State.lines(mut s: State, fresh: str) -> Vec<str> {
+    s.tail.push(fresh)
+    let whole = s.tail.ends_with("\n")
+    let parts = s.tail.split("\n")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        if i + 1 < parts.len() { out.push(parts[i].clone()) }
+    }
+    s.tail = if whole || parts.len() == 0 { "" } else { parts[parts.len() - 1].clone() }
+    out
+}
+
+/// Shortens a path in the middle, keeping its start and the file name.
+pub fn short(path: str, max: u64) -> str {
+    if path.len() <= max { return path.clone() }
+    let name = whitecell.engine.leaf(path)
+    if name.len() + 8 >= max {
+        let cut = name.floor_char_boundary(max - 3)
+        return "${name[..cut]}..."
+    }
+    let head = path.floor_char_boundary(max - name.len() - 5)
+    "${path[..head]}...\\$name"
+}
+
+pub fn size_text(n: u64) -> str {
+    if n < 1024 { return "$n bytes" }
+    if n < 1048576 { return "${n / 1024} KB" }
+    if n < 1073741824 { return "${n / 1048576} MB" }
+    let tenths = n * 10 / 1073741824
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// `45693` as `45,693`.
+pub fn thousands(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    let rest = n % 1000
+    let zeros = if rest < 10 { "00" } else if rest < 100 { "0" } else { "" }
+    "${thousands(n / 1000)},$zeros$rest"
+}
+
+/// `1 key` or `3 keys`.
+pub fn counted(n: u64, one: str, many: str) -> str {
+    if n == 1 { "1 $one" } else { "${thousands(n)} $many" }
+}

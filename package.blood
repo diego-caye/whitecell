@@ -1,0 +1,18 @@
+Package {
+    name: "whitecell"
+    version: "0.1.0"
+    entry: "whitecell.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    // No console window behind the program's own.
+    ffi: Ffi {
+        symbols: ["GetFileAttributesW"]
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    windows: Windows {
+        product: "WhiteCell"
+        description: "WhiteCell: a check-up for the files of your projects"
+    }
+}

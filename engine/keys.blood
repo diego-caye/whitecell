@@ -1,0 +1,411 @@
+/// Finds keys and passwords left in readable text, and tells the real ones from the examples that
+/// fill manuals and libraries.
+namespace whitecell.engine
+
+/// What was found: a key, named after what it opens, or a risk in the code. Each one has its advice
+/// in `advice`.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Owner {
+    Anthropic, ClaudePlan, OpenAi, AnyAi, OpenRouter, Groq, Xai, Perplexity, Replicate, HuggingFace
+    Google, GoogleApp, Aws, DigitalOcean, Supabase
+    Github, Gitlab, Npm, Pypi
+    Stripe, StripeTest, MercadoPago, Shopify
+    Slack, Discord, Telegram, SendGrid
+    Notion, Linear, Figma, Postman
+    PrivateKey, Address, Session, Named
+    // Risks in the code; `risks.blood` finds them.
+    NoTls, OpenData, RunsInput, BuiltCommand, BuiltQuery, UnsafeLoad, WeakHash, UnsignedPass
+    RawHtml, DebugOn, AnyOrigin, BlindRun, LooseRights
+}
+
+/// One finding in one place. It carries the key itself, so it has no JSON form and cannot be printed: it
+/// must never leave the process that read it.
+pub struct Hit {
+    pub owner: Owner
+    pub value: str
+    pub masked: str
+    pub line: u64
+    /// The line around it, with the key and personal data hidden.
+    pub context: str
+}
+
+/// How hard to look for passwords that have no known shape. `Loose` takes any assigned value, as in
+/// a settings file; `Strict` wants it to look random, as in source code.
+@derive(Copy, Eq, Show)
+pub enum Depth { None, Strict, Loose }
+
+/// What the search needs to know from outside: the Windows account and the time in seconds.
+pub struct Sight { pub user: str, pub now: i64 }
+
+/// A beginning that only one service uses. The body has between `min` and `max` characters.
+priv struct Shape { mark: str, min: u64, max: u64, owner: Owner }
+
+priv const ANY: u64 = 400
+
+// Longer beginnings go before the shorter ones they contain.
+priv const SHAPES: [Shape; 44] = [
+    Shape { mark: "sk-ant-oat", min: 40, max: ANY, owner: .ClaudePlan },
+    Shape { mark: "sk-ant-ort", min: 40, max: ANY, owner: .ClaudePlan },
+    Shape { mark: "sk-ant-", min: 40, max: ANY, owner: .Anthropic },
+    Shape { mark: "sk-or-v1-", min: 40, max: ANY, owner: .OpenRouter },
+    Shape { mark: "sk-proj-", min: 40, max: ANY, owner: .OpenAi },
+    Shape { mark: "sk-svcacct-", min: 40, max: ANY, owner: .OpenAi },
+    Shape { mark: "sk-admin-", min: 40, max: ANY, owner: .OpenAi },
+    Shape { mark: "sk_live_", min: 20, max: ANY, owner: .Stripe },
+    Shape { mark: "rk_live_", min: 20, max: ANY, owner: .Stripe },
+    Shape { mark: "whsec_", min: 30, max: 80, owner: .Stripe },
+    Shape { mark: "sk_test_", min: 20, max: ANY, owner: .StripeTest },
+    Shape { mark: "gsk_", min: 48, max: 60, owner: .Groq },
+    Shape { mark: "xai-", min: 70, max: 100, owner: .Xai },
+    Shape { mark: "pplx-", min: 40, max: 80, owner: .Perplexity },
+    Shape { mark: "r8_", min: 37, max: 37, owner: .Replicate },
+    Shape { mark: "hf_", min: 34, max: 40, owner: .HuggingFace },
+    Shape { mark: "AIza", min: 35, max: 35, owner: .Google },
+    Shape { mark: "AQ.Ab", min: 30, max: ANY, owner: .Google },
+    Shape { mark: "GOCSPX-", min: 28, max: 28, owner: .GoogleApp },
+    Shape { mark: "AKIA", min: 16, max: 16, owner: .Aws },
+    Shape { mark: "dop_v1_", min: 64, max: 64, owner: .DigitalOcean },
+    Shape { mark: "doo_v1_", min: 64, max: 64, owner: .DigitalOcean },
+    Shape { mark: "sbp_", min: 40, max: 60, owner: .Supabase },
+    Shape { mark: "sb_secret_", min: 20, max: 80, owner: .Supabase },
+    Shape { mark: "github_pat_", min: 70, max: 100, owner: .Github },
+    Shape { mark: "ghp_", min: 36, max: ANY, owner: .Github },
+    Shape { mark: "gho_", min: 36, max: ANY, owner: .Github },
+    Shape { mark: "ghu_", min: 36, max: ANY, owner: .Github },
+    Shape { mark: "ghs_", min: 36, max: ANY, owner: .Github },
+    Shape { mark: "ghr_", min: 36, max: ANY, owner: .Github },
+    Shape { mark: "glpat-", min: 20, max: 60, owner: .Gitlab },
+    Shape { mark: "npm_", min: 36, max: 36, owner: .Npm },
+    Shape { mark: "pypi-AgE", min: 60, max: ANY, owner: .Pypi },
+    Shape { mark: "APP_USR-", min: 60, max: 100, owner: .MercadoPago },
+    Shape { mark: "shpat_", min: 32, max: 32, owner: .Shopify },
+    Shape { mark: "xoxb-", min: 30, max: ANY, owner: .Slack },
+    Shape { mark: "xoxp-", min: 30, max: ANY, owner: .Slack },
+    Shape { mark: "xapp-", min: 40, max: ANY, owner: .Slack },
+    Shape { mark: "SG.", min: 20, max: 24, owner: .SendGrid },
+    Shape { mark: "ntn_", min: 40, max: 60, owner: .Notion },
+    Shape { mark: "lin_api_", min: 40, max: 40, owner: .Linear },
+    Shape { mark: "figd_", min: 40, max: 60, owner: .Figma },
+    Shape { mark: "PMAK-", min: 55, max: 65, owner: .Postman },
+    Shape { mark: "sk-", min: 32, max: 64, owner: .AnyAi },
+]
+
+/// Words that show up in the keys of manuals and tests.
+priv const FAKES: [str; 16] = [
+    "example", "ejemplo", "xxxx", "your", "dummy", "fake", "placeholder", "changeme", "redacted", "sample",
+    "abcdef", "123456", "00000", "insert", "aaaaa", "secret-here",
+]
+
+/// Names whose value is probably a password.
+priv const NAMES: [str; 12] = [
+    "password", "passwd", "contraseña", "contrasena", "secret", "token", "api_key", "apikey", "api-key", "access_key", "pwd", "passphrase",
+]
+/// Names that hold one of those words and still are no secret.
+priv const NO_SECRET: [str; 22] = [
+    "public", "path", "file", "url", "type", "name", "length", "count", "tokens", "tokeniz", "field", "label", "policy", "hash", "expir", "prefix", "_id", "regex",
+    "encryption", "dialog", "version", "algorithm",
+]
+/// How far a line may run before the file is taken for one that a tool packed, full of other
+/// people's values.
+priv const LONG_LINE: u64 = 1000
+
+/// The most keys taken from one file. A file with more is a list of examples.
+priv const MOST: u64 = 100
+priv const BEFORE: u64 = 100
+priv const AFTER: u64 = 50
+
+priv fn begins(d: [u8], at: u64, w: [u8]) -> bool {
+    if at + w.len() > d.len() { return false }
+    for i in 0..w.len() { if d[at + i] != w[i] { return false } }
+    true
+}
+
+/// How many different characters `d` has.
+priv fn variety(d: [u8]) -> u64 {
+    let seen: [bool; 256] = [false; 256]
+    let n: u64 = 0
+    for i in 0..d.len() {
+        let c = d[i].to_u64()
+        if !seen[c] { seen[c] = true; n += 1 }
+    }
+    n
+}
+
+/// Whether a key is one of those that manuals and tests are full of.
+pub fn is_fake(body: [u8]) -> bool {
+    if variety(body) < 8 { return true }
+    let low = lowered(body)
+    for w in FAKES { if has(low, w) { return true } }
+    false
+}
+
+priv fn mixed(d: [u8]) -> bool {
+    let letters = false
+    let digits = false
+    for i in 0..d.len() {
+        if letter(d[i]) { letters = true }
+        if digit(d[i]) { digits = true }
+    }
+    letters && digits
+}
+
+priv fn text_of(d: [u8]) -> str { std.text.from_utf8_lossy(d) }
+
+/// The beginning everyone knows and the last four characters, which is what the services themselves
+/// show in their lists of keys. `""` for passwords, which have no part that can be shown.
+priv fn mask(mark: str, value: [u8]) -> str {
+    if mark == "" { return "" }
+    "$mark…${text_of(value[value.len() - 4..])}"
+}
+
+/// Hides everything in a line that could be another secret: any long mixture of letters and digits.
+priv fn blank_out(line: str) -> str {
+    let d: [u8] = line
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < d.len() {
+        let n = run_len(d, i)
+        if n == 0 { out.push_byte(d[i]); i += 1; continue }
+        if n >= 12 && mixed(d[i..i + n]) { out.push_str("[hidden]") } else { out.push_bytes(d[i..i + n]) }
+        i += n
+    }
+    text_of(out)
+}
+
+/// The line around `d[from..to]` with that part, other secrets and personal data hidden.
+priv fn context_of(d: [u8], from: u64, to: u64, user: str) -> str {
+    let a = from
+    while a > 0 && from - a < BEFORE && d[a - 1] != '\n' && d[a - 1] != '\r' { a -= 1 }
+    let b = to
+    while b < d.len() && b - to < AFTER && d[b] != '\n' && d[b] != '\r' { b += 1 }
+    let head = blank_out(redact(text_of(d[a..from]), user))
+    let tail = blank_out(redact(text_of(d[to..b]), user))
+    tidy("$head[KEY]$tail".trim(), 400)
+}
+
+/// Whether real key material follows a key's header, and not an example such as `XXXX`.
+priv fn has_body(d: [u8], from: u64) -> bool {
+    let end = if from + 600 < d.len() { from + 600 } else { d.len() }
+    let run: u64 = 0
+    for i in from..end {
+        let c = d[i]
+        if (word(c) && c != '_' && c != '-') || c == '+' || c == '/' || c == '=' { run += 1 } else { run = 0 }
+        if run >= 40 { return true }
+    }
+    false
+}
+
+/// Where the text of a private key that starts at `at` ends, or `None` when it has no real content.
+priv fn private_key_end(d: [u8], at: u64) -> Option<u64> {
+    if !begins(d, at, "-----BEGIN ") { return .None }
+    let most = if at + 60 < d.len() { at + 60 } else { d.len() }
+    let head = std.bytes.find(d, at, most, "PRIVATE KEY-----")
+    if head >= most || !has_body(d, head + 16) { return .None }
+    let last = if at + 8192 < d.len() { at + 8192 } else { d.len() }
+    .Some(std.bytes.find(d, head, last, "-----END "))
+}
+
+/// The number written after `name` in a small JSON text, as in `"exp":1700000000`.
+priv fn number_after(d: [u8], name: str) -> Option<i64> {
+    let n: [u8] = name
+    let at = std.bytes.find(d, 0, d.len(), n)
+    if at >= d.len() { return .None }
+    let i = at + n.len()
+    while i < d.len() && (d[i] == '"' || d[i] == ':' || d[i] == ' ') { i += 1 }
+    let value: i64 = 0
+    let from = i
+    while i < d.len() && digit(d[i]) && i - from < 15 { value = value * 10 + (d[i] - '0').to_i64(); i += 1 }
+    if i == from { .None } else { .Some(value) }
+}
+
+/// Reads the signed token at `at`. Answers where it ends and what it opens, or `None` for one that
+/// has expired or that is made to be public.
+priv fn session_at(d: [u8], at: u64, now: i64) -> Option<(u64, Owner)> {
+    let a = run_len(d, at)
+    let p = at + a + 1
+    if a < 16 || p >= d.len() || d[p - 1] != '.' || !begins(d, p, "eyJ") { return .None }
+    let b = run_len(d, p)
+    let s = p + b + 1
+    if s >= d.len() || d[s - 1] != '.' || run_len(d, s) < 16 { return .None }
+    let end = s + run_len(d, s)
+    let inside = (try std.enc.base64_decode_vec_with(d[p..p + b], .UrlNoPad, .Lenient)).ok() ?? []
+    if inside.len() == 0 || has(inside, "\"anon\"") { return .None }
+    if number_after(inside, "\"exp\"") is .Some(when) && when < now { return .None }
+    .Some((end, if has(inside, "service_role") { .Supabase } else { .Session }))
+}
+
+/// Reads `user:password@server` after the `://` at `at`. Answers where the password starts and ends.
+priv fn address_at(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let i = at + 3
+    let colon: u64 = 0
+    let last = if i + 300 < d.len() { i + 300 } else { d.len() }
+    while i < last && d[i] != '@' {
+        let c = d[i]
+        if c <= 32 || c == '/' || c == '"' || c == '\'' || c == '`' || c == '<' || c == '{' || c == '$' || c == '(' || c == '*' || c == '\\' { return .None }
+        if c == ':' && colon == 0 { colon = i }
+        i += 1
+    }
+    if i >= last || colon == 0 || i - colon < 6 { return .None }
+    let host = i + 1
+    let dot = false
+    let e = host
+    while e < d.len() && (word(d[e]) || d[e] == '.') { if d[e] == '.' { dot = true }; e += 1 }
+    // A server without a dot is this computer or a neighbour container: nobody else gets in there.
+    if !dot || begins(d, host, "127.") || begins(d, host, "0.0.") || has(d[host..e], "example") { return .None }
+    let pass = d[colon + 1..i]
+    // Manuals write a word there; a password that opens something seldom is one.
+    if is_plain(pass) || has(lowered(pass), "passw") || (!mixed(pass) && variety(pass) < 9) { return .None }
+    .Some((colon + 1, i))
+}
+
+/// Whether a password is one of the words everybody writes in an example.
+priv fn is_plain(v: [u8]) -> bool {
+    let low = text_of(lowered(v))
+    if one_of(low, ["password", "passwd", "secret", "postgres", "mysql", "root", "admin", "user", "guest", "test", "default", "undefined", "contraseña", "required", "optional", "string"]) { return true }
+    for w in FAKES { if low.contains(w) { return true } }
+    false
+}
+
+/// Whether a name has one of `words`, given in lower case.
+priv fn names_any(name: [u8], words: [str]) -> bool {
+    for w in words {
+        let raw: [u8] = w
+        for i in 0..name.len() { if lower(name[i]) == raw[0] && here(name, i, raw) { return true } }
+    }
+    false
+}
+
+/// The value given to a name with a word such as `password`, when the `=` or `:` is at `at`.
+priv fn named_at(d: [u8], at: u64, depth: Depth) -> Option<(u64, u64)> {
+    let i = at + 1
+    while i < d.len() && d[i] == ' ' { i += 1 }
+    if i >= d.len() || d[i] <= 32 { return .None }
+    let quote = d[i]
+    let quoted = quote == '"' || quote == '\'' || quote == '`'
+    if quoted { i += 1 } else if depth is .Strict { return .None }
+    let e = at
+    while e > 0 && (d[e - 1] == ' ' || d[e - 1] == '"' || d[e - 1] == '\'') { e -= 1 }
+    let b = e
+    while b > 0 && e - b < 60 && (word(d[b - 1]) || d[b - 1] >= 128) { b -= 1 }
+    if e - b < 3 { return .None }
+    if !names_any(d[b..e], NAMES) || names_any(d[b..e], NO_SECRET) { return .None }
+    let end = i
+    while end < d.len() && end - i < 300 && d[end] > 32 && (if quoted { d[end] != quote } else { d[end] != ',' && d[end] != ';' && d[end] != '"' }) { end += 1 }
+    if quoted && (end >= d.len() || d[end] != quote) { return .None }
+    let v = d[i..end]
+    let least: u64 = if depth is .Strict { 16 } else { 8 }
+    if v.len() < least || v.len() > 256 || shape_at(d, i) is .Some(_) { return .None }
+    let c = v[0]
+    if c == '$' || c == '{' || c == '<' || c == '%' || c == '(' || c == '[' || c == '/' || c == '.' || c == '*' || c == '-' { return .None }
+    for k in 0..v.len() { if v[k] == '(' || v[k] == '{' || v[k] == '<' || v[k] == '\\' { return .None } }
+    if has(v, "://") || has(v, "process.env") || is_plain(v) || variety(v) < 6 || !mixed(v) || (has(v, "/") && has(v, ".")) { return .None }
+    if depth is .Strict {
+        if variety(v) < 10 { return .None }
+        let back = if at > LONG_LINE { at - LONG_LINE } else { 0 }
+        if at - back == LONG_LINE && std.bytes.find_byte(d, back, at, '\n') >= at { return .None }
+    }
+    .Some((i, end))
+}
+
+/// The service whose keys look like what starts at `at`, and where that ends.
+priv fn shape_at(d: [u8], at: u64) -> Option<(u64, u64)> {
+    for k in 0..SHAPES.len() {
+        let s = SHAPES[k]
+        let m: [u8] = s.mark
+        if d[at] != m[0] || !begins(d, at, m) { continue }
+        let from = at + m.len()
+        let n = run_len(d, from)
+        // The second half of a SendGrid key comes after another dot.
+        if s.owner == Owner.SendGrid && n >= s.min && from + n < d.len() && d[from + n] == '.' {
+            let more = run_len(d, from + n + 1)
+            return if more >= 40 { .Some((k, from + n + 1 + more)) } else { .None }
+        }
+        if n < s.min || n > s.max { return .None }
+        return .Some((k, from + n))
+    }
+    .None
+}
+
+/// What only some shapes have to meet.
+priv fn passes(o: Owner, body: [u8]) -> bool {
+    match o {
+        .Aws => {
+            for i in 0..body.len() { if !((body[i] >= 'A' && body[i] <= 'Z') || digit(body[i])) { return false } }
+            true
+        }
+        // Style sheets are full of names such as `sk-cube-grid`.
+        .AnyAi => {
+            for i in 0..body.len() { if body[i] == '-' || body[i] == '_' { return false } }
+            mixed(body)
+        }
+        .Npm | .HuggingFace | .Notion | .Github => mixed(body)
+        _ => true
+    }
+}
+
+/// The key that starts at `i`, a word of `n` characters. Answers its end, owner and known beginning.
+priv fn word_key(d: [u8], i: u64, n: u64, now: i64) -> Option<(u64, Owner, str)> {
+    let c = d[i]
+    if c == '-' {
+        if private_key_end(d, i) is .Some(end) { return .Some((end, .PrivateKey, "")) }
+        return .None
+    }
+    // Only two services put a dot near the beginning of theirs.
+    if n < 16 && !(n == 2 && (c == 'S' || c == 'A')) {
+        if digit(c) && n >= 8 && n <= 11 && begins(d, i + n, ":AA") && run_len(d, i + n + 1) == 35 && !is_fake(d[i + n + 1..i + n + 36]) { return .Some((i + n + 36, .Telegram, text_of(d[i..i + n + 1]))) }
+        let discord = c == 'd' && begins(d, i, "discord")
+        if !discord && !(c == 'h' && begins(d, i, "hooks.slack.com/services/T")) { return .None }
+        let e = i
+        while e < d.len() && (word(d[e]) || d[e] == '.' || d[e] == '/') { e += 1 }
+        let whole = d[i..e]
+        if is_fake(whole) { return .None }
+        if !discord { return if e - i > 60 { .Some((e, .Slack, "hooks.slack.com")) } else { .None } }
+        return if e - i > 90 && has(whole, "/api/webhooks/") { .Some((e, .Discord, "discord.com/api/webhooks")) } else { .None }
+    }
+    if c == 'e' && begins(d, i, "eyJ") {
+        if session_at(d, i, now) is .Some((end, o)) { return .Some((end, o, "eyJ")) }
+        return .None
+    }
+    if shape_at(d, i) is .Some((k, end)) {
+        let s = SHAPES[k]
+        let body = d[i + s.mark.len()..end]
+        if passes(s.owner, body) && !is_fake(body) { return .Some((end, s.owner, s.mark.clone())) }
+    }
+    .None
+}
+
+/// Looks for keys that start in `d[from..to]`. Lines count from the start of `d`.
+pub fn find_keys(d: [u8], from: u64, to: u64, depth: Depth, sight: Sight, mut out: Vec<Hit>) {
+    let i = from
+    // The rest of a word that began before is not the start of one.
+    if i > 0 && i < to && word(d[i - 1]) { i += run_len(d, i) }
+    let line: u64 = 1
+    let counted: u64 = 0
+    while i < to {
+        let c = d[i]
+        let next = i + 1
+        let hit: Option<(u64, u64, Owner, str)> = .None
+        if word(c) {
+            let n = run_len(d, i)
+            next = i + n
+            if n >= 16 || n == 2 || n == 5 || (n >= 7 && n <= 11) {
+                if word_key(d, i, n, sight.now) is .Some((end, o, mark)) { hit = .Some((i, end, o, mark)) }
+            }
+        } else if c == '\\' {
+            // `\n` inside a JSON text is a new line and not the letter before the next word.
+            if next < d.len() { next += if d[next] == 'u' { 5 } else { 1 } }
+        } else if c == ':' && begins(d, i, "://") {
+            if address_at(d, i) is .Some((a, b)) { hit = .Some((a, b, .Address, "")) }
+        } else if (c == ':' || c == '=') && !(depth is .None) {
+            if named_at(d, i, depth) is .Some((a, b)) { hit = .Some((a, b, .Named, "")) }
+        }
+        if hit is .Some((a, b, owner, mark)) {
+            line += std.bytes.count_byte(d[counted..a], '\n')
+            counted = a
+            out.push(Hit { owner, value: text_of(d[a..b]), masked: mask(mark, d[a..b]), line, context: context_of(d, a, b, sight.user) })
+            if out.len() >= MOST { return }
+            if b > next { next = b }
+        }
+        i = next
+    }
+}

@@ -1,0 +1,98 @@
+namespace whitecell.engine
+
+/// The kind of risk in one line of a file, or `None`.
+priv fn seen(kind: str, text: str) -> Option<Owner> {
+    let hits: Vec<Hit> = []
+    find_risks(text, 0, text.len(), kind, "ana", mut hits)
+    if hits.len() == 0 { .None } else { .Some(hits[0].owner) }
+}
+
+test "checks turned off and data left open are found" {
+    assert seen("py", "r = requests.get(url, verify=False)") == Option<Owner>.Some(.NoTls)
+    assert seen("js", "const agent = new https.Agent({ rejectUnauthorized: false })") == Option<Owner>.Some(.NoTls)
+    assert seen("sh", "export NODE_TLS_REJECT_UNAUTHORIZED=0") == Option<Owner>.Some(.NoTls)
+    assert seen("go", "cfg := &tls.Config{InsecureSkipVerify: true}") == Option<Owner>.Some(.NoTls)
+    assert seen("php", "curl_setopt($$ch, CURLOPT_SSL_VERIFYPEER, false);") == Option<Owner>.Some(.NoTls)
+    assert seen("rules", "  allow read, write: if true;") == Option<Owner>.Some(.OpenData)
+    assert seen("rules", "\".write\": true") == Option<Owner>.Some(.OpenData)
+    assert seen("sql", "ALTER TABLE users DISABLE ROW LEVEL SECURITY;") == Option<Owner>.Some(.OpenData)
+    assert seen("py", "jwt.decode(t, options={\"verify_signature\": False})") == Option<Owner>.Some(.UnsignedPass)
+}
+
+test "text from outside that ends up as an order is found" {
+    assert seen("js", "  const out = eval(req.body.formula)") == Option<Owner>.Some(.RunsInput)
+    assert seen("php", "system($$_GET['cmd']);") == Option<Owner>.Some(.RunsInput)
+    assert seen("php", "include($$_GET['page']);") == Option<Owner>.Some(.RunsInput)
+    assert seen("js", "exec(`convert $${name} out.png`)") == Option<Owner>.Some(.BuiltCommand)
+    assert seen("py", "os.system(f\"ping {host}\")") == Option<Owner>.Some(.BuiltCommand)
+    assert seen("py", "cur.execute(f\"SELECT * FROM users WHERE id = {uid}\")") == Option<Owner>.Some(.BuiltQuery)
+    assert seen("js", "db.query(\"SELECT * FROM users WHERE id = \" + id)") == Option<Owner>.Some(.BuiltQuery)
+    assert seen("js", "db.query(`DELETE FROM carts WHERE id = $${id}`)") == Option<Owner>.Some(.BuiltQuery)
+    assert seen("py", "data = pickle.loads(body)") == Option<Owner>.Some(.UnsafeLoad)
+    assert seen("py", "cfg = yaml.load(f)") == Option<Owner>.Some(.UnsafeLoad)
+    assert seen("php", "$$hash = md5($$password);") == Option<Owner>.Some(.WeakHash)
+}
+
+test "milder risks are found too" {
+    assert seen("jsx", "<div dangerouslySetInnerHTML={{ __html: post.body }} />") == Option<Owner>.Some(.RawHtml)
+    assert seen("js", "box.innerHTML = `<b>$${name}</b>`") == Option<Owner>.Some(.RawHtml)
+    assert seen("py", "app.run(host=\"0.0.0.0\", debug=True)") == Option<Owner>.Some(.DebugOn)
+    assert seen("py", "DEBUG = True") == Option<Owner>.Some(.DebugOn)
+    assert seen("js", "res.setHeader('Access-Control-Allow-Origin', '*')") == Option<Owner>.Some(.AnyOrigin)
+    assert seen("sh", "curl -fsSL https://site.org/install | bash") == Option<Owner>.Some(.BlindRun)
+    assert seen("sh", "RUN chmod -R 777 /app") == Option<Owner>.Some(.LooseRights)
+}
+
+test "ordinary code is left alone" {
+    for line in [
+        "const m = /a+/.exec(req.query.q)", "User.find().exec(done)", "// eval(req.body.x) was here", "db.query(\"SELECT * FROM users WHERE id = ?\", [id])",
+        "const rows = await sql`SELECT * FROM users WHERE id = $${id}`", "log(`Could not select $${a} from $${b}`)", "const agent = new https.Agent({ rejectUnauthorized: true })",
+        "execFile(\"git\", [\"log\", name])", "box.innerHTML = \"\"", "const evaluate = medieval(req.body)", "<script dangerouslySetInnerHTML={{ __html: JSON.stringify(data) }} />",
+        "const etag = md5(file)", "exec(\"npm run build\")",
+    ] { assert seen("js", line) is .None }
+    for line in ["cfg = yaml.load(f, Loader=yaml.SafeLoader)", "requests.get(url, verify=True)", "# DEBUG = True", "subprocess.run([\"ping\", host])", "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))", "message = f\"Hello {name}\""] {
+        assert seen("py", line) is .None
+    }
+    assert seen("sh", "curl -o tool.zip https://site.org/tool.zip") is .None
+    assert seen("rules", "allow read: if request.auth != null;") is .None
+}
+
+test "risks are told with their line, together by kind and without private data" {
+    let text = "import requests\n\nrequests.get(u, verify=False, auth=(\"ana@site.org\", key))\nx = 1\nrequests.post(u, verify=False)\n"
+    let hits: Vec<Hit> = []
+    find_risks(text, 0, text.len(), "py", "ana", mut hits)
+    assert hits.len() == 2 && hits[0].line == 3 && hits[1].line == 5
+    assert hits[0].value == hits[1].value && hits[0].masked == ""
+    assert hits[0].context == "requests.get(u, verify=False, auth=(\"[email]\", key))"
+    // Read in two pieces, each line is told once.
+    for cut in 1..text.len() {
+        let parts: Vec<Hit> = []
+        find_risks(text, 0, cut, "py", "ana", mut parts)
+        find_risks(text, cut, text.len(), "py", "ana", mut parts)
+        assert parts.len() == 2 && parts[1].line == 5
+    }
+}
+
+test "packed lines are skipped and one file cannot flood the window" {
+    let long = "eval(req.body.x);"
+    while long.len() <= PACKED { long.push("var a=1;") }
+    assert seen("js", long) is .None
+    let many = ""
+    for _ in 0..500u64 { many.push("eval(req.body.x)\n") }
+    let hits: Vec<Hit> = []
+    find_risks(many, 0, many.len(), "js", "ana", mut hits)
+    assert hits.len() == MOST_RISKS
+}
+
+test "only the code of a project is checked for risks" {
+    assert code_kind("D:\\web\\src\\app.TS") == "ts" && code_kind("D:\\web\\Dockerfile") == "sh" && code_kind("D:\\web\\database.rules.json") == "rules"
+    assert code_kind("C:\\Users\\ana\\Desktop\\web\\a.py") == "py"
+    for path in ["C:\\Users\\ana\\AppData\\Local\\Programs\\Python\\Lib\\os.py", "D:\\web\\dist\\app.js", "D:\\web\\jquery.min.js", "D:\\web\\tests\\a.py", "D:\\web\\README.md", "D:\\web\\package.json", "C:\\Users\\ana\\.vscode\\extensions\\x\\a.js"] {
+        assert code_kind(path) == ""
+    }
+}
+
+test "risks come after leaked keys and before what is in its place" {
+    assert alarm_of(.NoTls, .Project, true) == Alarm.Weak && alarm_of(.DebugOn, .Project, true) == Alarm.Doubtful
+    assert Alarm.Published > Alarm.Weak && is_risk(.BlindRun) && !is_risk(.Github)
+}

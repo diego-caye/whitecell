@@ -1,0 +1,278 @@
+/// The window: what to check on the left, each finding and how to cure it on the right.
+namespace whitecell.app
+
+/// The most places listed under one finding. The saved report has them all.
+priv const SPOTS_SHOWN: u64 = 8
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+// Quiet petrol blues for the room; saturated colour belongs to how urgent a finding is.
+priv fn floor() -> ui.Color { rgb(0x12262e) }
+priv fn desk() -> ui.Color { rgb(0x1a333d) }
+priv fn raised() -> ui.Color { rgb(0x25444f) }
+priv fn line() -> ui.Color { rgb(0x34545f) }
+priv fn ink() -> ui.Color { rgb(0xecf3f2) }
+priv fn soft() -> ui.Color { rgb(0xa9c0c3) }
+priv fn paper() -> ui.Color { rgb(0xdcebe6) }
+
+priv fn alarm_tone(a: whitecell.engine.Alarm) -> ui.Color {
+    match a {
+        .Published => rgb(0xff6f5e)
+        .Loose => rgb(0xffa94d)
+        .Weak => rgb(0xf2d35c)
+        .Doubtful => rgb(0x9db7ff)
+        .Kept => rgb(0x5fb89a)
+    }
+}
+
+priv fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+priv fn tag(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, color: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// The space above one line of text that leaves it centred in a box `h` tall.
+priv fn middle(h: f32, pt: f32) -> f32 { (h - pt * 1.33) / 2.0 }
+
+@derive(Copy, Eq)
+priv enum Look { Main, Plain, Quiet }
+
+priv fn push(mut v: ui.View<Msg>, key: str, label: str, look: Look, wide: bool, enabled: bool, move msg: Msg) {
+    let (bg, fg) = match look {
+        .Main => (paper(), rgb(0x12262e))
+        .Plain => (raised(), ink())
+        .Quiet => (ui.Color.clear(), soft())
+    }
+    let h: f32 = if look is .Main { 42.0 } else if look is .Plain { 34.0 } else { 26.0 }
+    let pt: f32 = if look is .Main { 15.0 } else { 13.0 }
+    let w: ui.Sizing = if wide { .Fill } else { .Hug }
+    let side: f32 = if look is .Quiet { 8.0 } else { 14.0 }
+    let align: ui.TextAlign = if wide { .Center } else { .Left }
+    if !enabled {
+        let _ = move msg
+        let st = v.style(ui.Style { bg: .Some(bg), radius: 7.0, pad: ui.Insets.xy(side, 0.0), opacity: 0.4 })
+        v.row(key, ui.Box { w, h: .Fixed { pt: h }, align: .Center, style: st }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            let text = v.style(ui.Style { font: ui.Font.aligned(pt, ui.FACE_SEMIBOLD, align), color: .Some(fg) })
+            v.text_box("t", label, w, .Hug, text)
+        }
+        return
+    }
+    let hover = if look is .Main { rgb(0xffffff) } else if look is .Plain { rgb(0x31535f) } else { raised() }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(pt, ui.FACE_SEMIBOLD, align)
+        bg: .Some(bg), hover_bg: .Some(hover), pressed_bg: .Some(hover), color: .Some(fg)
+        radius: 7.0, pad: ui.Insets.xy(side, middle(h, pt))
+    })
+    v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
+}
+
+priv fn field_style(mut v: ui.View<Msg>, blank: bool) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(floor()), border_w: 1.0, border: .Some(line()), radius: 7.0, pad: ui.Insets.xy(10.0, 7.0), color: .Some(if blank { soft() } else { ink() }), caret_ink: .Some(ink()) })
+}
+
+priv fn seconds(ms: u64) -> str {
+    let tenths = (ms + 50) / 100
+    if tenths < 100 { "${tenths / 10}.${tenths % 10} seconds" } else { "${tenths / 10} seconds" }
+}
+
+priv fn left(s: State, mut v: ui.View<Msg>) {
+    let free = !s.busy()
+    let panel = v.style(ui.Style { bg: .Some(desk()), radius: 14.0, pad: ui.Insets.all(18.0) })
+    v.col("left", ui.Box { w: .Fixed { pt: 330.0 }, h: .Fill, gap: 12.0, style: panel }) { mut v =>
+        say(mut v, "q", "What should I check?", 18.0, ui.FACE_SEMIBOLD, ink())
+        push(mut v, "home", "Add my user folder", .Plain, true, free, .Home)
+        push(mut v, "folder", "Choose another folder", .Plain, true, free, .Pick)
+        v.row("type", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let look = field_style(mut v, s.typed == "")
+            v.field("path", "Or paste a path here", s.typed, ui.FieldSpec { style: look }, { move text => Msg.Type { text: move text } })
+            push(mut v, "add", "Add", .Plain, false, free && !s.typed.trim().is_empty(), .AddTyped)
+        }
+        v.scroll("places", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            for i in 0..s.hunt.targets.len() {
+                let item = v.style(ui.Style { bg: .Some(floor()), radius: 7.0, pad: ui.Insets { left: 10.0, top: 5.0, right: 4.0, bottom: 5.0, specified: true } })
+                v.row_ix(i, ui.Box { gap: 6.0, align: .Center, style: item }) { mut v =>
+                    say(mut v, "path", short(s.hunt.targets[i], 34), 13.0, ui.FACE_REGULAR, ink())
+                    push(mut v, "x", "Remove", .Quiet, false, free, .Drop(i))
+                }
+            }
+        }
+        say(mut v, "how", "It only reads, and changes nothing. Windows, installed programs and downloaded libraries are skipped.", 12.0, ui.FACE_REGULAR, soft())
+        if s.task is .Hunt {
+            push(mut v, "stop", "Stop", .Plain, true, true, .Stop)
+        } else {
+            push(mut v, "go", "Start check-up", .Main, true, free && s.hunt.targets.len() > 0, .Start)
+        }
+        if s.has_key {
+            v.row("key", ui.Box { align: .Center }) { mut v =>
+                say(mut v, "t", "Your Claude API key is saved, encrypted", 12.0, ui.FACE_REGULAR, soft())
+                push(mut v, "forget", if s.forgetting { "Yes, delete it" } else { "Delete" }, .Quiet, false, free, .Forget)
+            }
+        }
+        if s.notice != "" { say(mut v, "notice", s.notice, 12.0, ui.FACE_REGULAR, rgb(0xe6d37a)) }
+        else if s.task is .Folder { say(mut v, "wait", "Choose in the Windows dialog that just opened.", 12.0, ui.FACE_REGULAR, soft()) }
+    }
+}
+
+priv fn headline(s: State) -> str {
+    let n = s.hunt.groups.len()
+    if s.task is .Hunt {
+        if !s.hunt.ready { return "Listing files: ${thousands(s.hunt.files)}" }
+        return "Reading ${thousands(s.hunt.read)} of ${thousands(s.hunt.files)}"
+    }
+    let out = s.hunt.count(.Published)
+    if out > 0 { return "${counted(out, "key is", "keys are")} sent with git" }
+    let loose = s.hunt.count(.Loose)
+    if loose > 0 { return "${counted(loose, "key", "keys")} left behind" }
+    let weak = s.hunt.count(.Weak)
+    if weak > 0 { return "${counted(weak, "kind of weak spot", "kinds of weak spot")} in your code" }
+    if n == 0 { return "Nothing found" }
+    if s.hunt.count(.Doubtful) > 0 { return "Only things to check" }
+    "Every key is in its place"
+}
+
+/// What was read, and what was not.
+priv fn tally(s: State) -> str {
+    let out = "${counted(s.hunt.read, "file", "files")} read, ${size_text(s.hunt.bytes)}"
+    if s.hunt.done { out.push(", in ${seconds(s.hunt.took_ms)}") }
+    out.push(".")
+    if s.hunt.unread > 0 { out.push(" ${thousands(s.hunt.unread)} could not be opened.") }
+    if s.hunt.away > 0 { out.push(" ${thousands(s.hunt.away)} only in the cloud, not downloaded.") }
+    if s.hunt.big > 0 { out.push(" Only the beginning of ${counted(s.hunt.big, "very large file", "very large files")} was read.") }
+    if s.hunt.lost > 0 { out.push(" Up to ${thousands(s.hunt.lost)} were not read because of a crash.") }
+    out
+}
+
+/// One strip for all the findings, split by how urgent they are.
+priv fn alarm_band(s: State, mut v: ui.View<Msg>) {
+    let cols: Vec<ui.GridTrack> = []
+    let kinds: Vec<whitecell.engine.Alarm> = []
+    for a in BY_ALARM {
+        let n = s.hunt.count(a)
+        if n == 0 { continue }
+        let least = s.hunt.groups.len().to_f32() * 0.012
+        cols.push(.Fr { n: if n.to_f32() > least { n.to_f32() } else { least } })
+        kinds.push(a)
+    }
+    if cols.len() == 0 { return }
+    let st = v.style(ui.Style { bg: .Some(desk()), radius: 9.0, clip_children: true })
+    v.grid("band", ui.Box { h: .Fixed { pt: 30.0 }, style: st }, cols) { mut v =>
+        for i in 0..kinds.len() {
+            let part = v.style(ui.Style { bg: .Some(alarm_tone(kinds[i])) })
+            v.col_ix(i, ui.Box { h: .Fixed { pt: 30.0 }, style: part }) { mut v => v.decorative() }
+        }
+    }
+    v.row("legend", ui.Box { gap: 6.0 }) { mut v =>
+        for i in 0..kinds.len() {
+            let here = s.hunt.only == Option<whitecell.engine.Alarm>.Some(kinds[i])
+            let look = v.style(ui.Style {
+                radius: 7.0, pad: ui.Insets.xy(9.0, 5.0), hover_bg: .Some(raised())
+                bg: .Some(if here { raised() } else { ui.Color.clear() })
+            })
+            v.row_ix(i, ui.Box { w: .Hug, gap: 7.0, align: .Center, style: look }) { mut v =>
+                v.on_click(.Only(.Some(kinds[i])))
+                let dot = v.style(ui.Style { bg: .Some(alarm_tone(kinds[i])), radius: 3.0 })
+                v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style: dot })
+                tag(mut v, "t", "${alarm_name(kinds[i])} ${s.hunt.count(kinds[i])}", 13.0, ui.FACE_REGULAR, ink())
+            }
+        }
+    }
+}
+
+priv fn spot_row(s: State, at: u64, mut v: ui.View<Msg>) {
+    let spot = s.hunt.spots[at].clone()
+    let st = v.style(ui.Style { bg: .Some(floor()), radius: 7.0, pad: ui.Insets.xy(10.0, 7.0) })
+    v.row_ix(at, ui.Box { gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.col("d", ui.Box { gap: 2.0 }) { mut v =>
+            let git = if spot.tracked && spot.remote != "" { ". Sent to ${short(spot.remote, 50)}" } else if spot.tracked { ". Kept in git, with no server" } else { "" }
+            say(mut v, "w", "${whitecell.engine.place_name(spot.place)}, line ${thousands(spot.line)}$git", 13.0, ui.FACE_REGULAR, ink())
+            say(mut v, "p", short(spot.path, 88), 12.0, ui.FACE_REGULAR, soft())
+            if spot.context != "" { say(mut v, "c", short(spot.context, 100), 12.0, ui.FACE_REGULAR, paper()) }
+        }
+        push(mut v, "show", "Show file", .Plain, false, true, .Reveal(at))
+    }
+}
+
+priv fn key_row(s: State, i: u64, mut v: ui.View<Msg>) {
+    let tip = whitecell.engine.advice(s.hunt.groups[i].owner)
+    let alarm = s.hunt.groups[i].alarm
+    let masked = s.hunt.groups[i].masked.clone()
+    let spots = s.hunt.groups[i].spots.clone()
+    let judged = s.hunt.groups[i].judged.clone()
+    let open = s.hunt.open == Option<u64>.Some(i)
+    let st = v.style(ui.Style { bg: .Some(desk()), radius: 9.0, pad: ui.Insets.xy(14.0, 10.0), opacity: if s.hunt.groups[i].is_example() && !open { 0.6 } else { 1.0 } })
+    v.col_ix(i, ui.Box { gap: 8.0, style: st }) { mut v =>
+        v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            v.on_click(.Open(i))
+            v.describe_click_label(if open { "Hide details" } else { "Show details" })
+            let dot = v.style(ui.Style { bg: .Some(alarm_tone(alarm)), radius: 3.0 })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: dot })
+            v.col("id", ui.Box { gap: 1.0 }) { mut v =>
+                say(mut v, "name", "${i + 1}. ${tip.name} $masked".trim(), 14.0, ui.FACE_SEMIBOLD, ink())
+                let first = tail_of(s.hunt.spots[spots[0]].path, 2)
+                let why = if judged is .Some(j) { "Claude: ${verdict_words(j)} ${j.reason}" }
+                    else if spots.len() == 1 { "In ${short(first, 60)}" }
+                    else { "In ${spots.len()} places, such as ${short(first, 50)}" }
+                say(mut v, "why", why, 12.0, ui.FACE_REGULAR, soft())
+            }
+            tag(mut v, "alarm", alarm_name(alarm), 13.0, ui.FACE_SEMIBOLD, alarm_tone(alarm))
+        }
+        if open {
+            v.col("more", ui.Box { gap: 8.0, pad: ui.Insets { left: 24.0, top: 2.0, right: 0.0, bottom: 4.0, specified: true } }) { mut v =>
+                say(mut v, "fix", tip.fix, 13.0, ui.FACE_REGULAR, paper())
+                if tip.page != "" { push(mut v, "page", if whitecell.engine.is_risk(s.hunt.groups[i].owner) { "Read more about it" } else { "Open the page to change it" }, .Plain, false, true, .OpenPage(i)) }
+                for k in 0..spots.len() {
+                    if k >= SPOTS_SHOWN {
+                        say(mut v, "rest", "And ${spots.len() - k} more places. The saved report lists them all.", 12.0, ui.FACE_REGULAR, soft())
+                        break
+                    }
+                    spot_row(s, spots[k], mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn right(s: State, mut v: ui.View<Msg>) {
+    v.col("right", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        if s.hunt.groups.len() == 0 && !s.hunt.done && !(s.task is .Hunt) {
+            v.col("empty", ui.Box { h: .Fill, gap: 10.0, justify: .Center, pad: ui.Insets.xy(48.0, 0.0) }) { mut v =>
+                say(mut v, "t", "Give your projects a check-up", 24.0, ui.FACE_SEMIBOLD, ink())
+                say(mut v, "d", "WhiteCell goes through your files and warns you of two kinds of trouble: keys and passwords left where others can find them, and risky lines in your code, such as checks turned off or data open to everyone. It tells you where each one is, which to cure first and how. Your keys never leave this computer.", 14.0, ui.FACE_REGULAR, soft())
+            }
+        } else {
+            v.row("head", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                say(mut v, "h", headline(s), 24.0, ui.FACE_SEMIBOLD, ink())
+                if s.task is .Triage { push(mut v, "stop", "Cancel question", .Plain, false, true, .Stop) }
+                if !s.busy() && s.hunt.groups.len() > 0 {
+                    let left = s.hunt.unjudged().len()
+                    if left > 0 { push(mut v, "ask", "Ask Claude about ${counted(left, "finding", "findings")}", .Plain, false, true, .Ask) }
+                    push(mut v, "save", "Save report", .Plain, false, true, .Save)
+                }
+            }
+            alarm_band(s, mut v)
+            say(mut v, "tally", tally(s), 12.0, ui.FACE_REGULAR, soft())
+            if s.task is .Triage { say(mut v, "wait", "Continue in the window that just opened. Once you send it, the answer can take a couple of minutes.", 13.0, ui.FACE_REGULAR, paper()) }
+            if s.hunt.summary != "" { say(mut v, "sum", "Claude: ${s.hunt.summary}", 13.0, ui.FACE_REGULAR, paper()) }
+            let rows = s.hunt.rows()
+            v.scroll("rows", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                for i in rows { key_row(s, i, mut v) }
+                if rows.len() >= MAX_ROWS {
+                    say(mut v, "cut", "These are the $MAX_ROWS most urgent. Use the colours above to filter, or save the report to see them all.", 12.0, ui.FACE_REGULAR, soft())
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(floor()), color: .Some(ink()), pad: ui.Insets.all(20.0) })
+    v.row("root", ui.Box { h: .Fill, gap: 20.0, style: root }) { mut v =>
+        left(s, mut v)
+        right(s, mut v)
+    }
+}

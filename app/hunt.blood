@@ -1,0 +1,233 @@
+/// What the window remembers about a check-up, and the rules that change it.
+namespace whitecell.app
+
+/// What Claude said about one finding.
+@derive(Eq, Show, std.Json)
+pub struct Judged { pub n: u64, pub verdict: str, pub hurry: str, pub reason: str }
+
+/// Claude's answer about many findings. `state` is `ok`, `cancelled` or `error`.
+@derive(Eq, Show, std.Json)
+pub struct Triage { pub state: str, pub summary: str, pub keys: Vec<Judged> }
+
+/// The same key, or the same kind of risk, wherever it was found. `spots` are positions in `Hunt.spots`.
+pub struct Group {
+    pub id: u64
+    pub owner: whitecell.engine.Owner
+    pub masked: str
+    pub alarm: whitecell.engine.Alarm
+    pub spots: Vec<u64>
+    pub judged: Option<Judged>
+}
+
+pub struct Hunt {
+    pub targets: Vec<str> = []
+    pub files: u64 = 0
+    /// Whether every file has been listed.
+    pub ready: bool = false
+    pub read: u64 = 0
+    pub bytes: u64 = 0
+    pub unread: u64 = 0
+    pub big: u64 = 0
+    pub away: u64 = 0
+    /// Files a run that died was reading.
+    pub lost: u64 = 0
+    pub finished: bool = false
+    pub done: bool = false
+    pub began: u64 = 0
+    pub took_ms: u64 = 0
+    pub spots: Vec<whitecell.host.Spot> = []
+    pub groups: Vec<Group> = []
+    pub index: Map<u64, u64> = Map.new()
+    pub only: Option<whitecell.engine.Alarm> = .None
+    pub open: Option<u64> = .None
+    pub summary: str = ""
+}
+
+pub const BY_ALARM: [whitecell.engine.Alarm; 5] = [.Published, .Loose, .Weak, .Doubtful, .Kept]
+/// The most rows drawn at once. The most urgent come first, so none of those is lost.
+pub const MAX_ROWS: u64 = 150
+/// The most keys one question to Claude carries, and the places told about each.
+pub const ASK_KEYS: u64 = 60
+priv const ASK_SPOTS: u64 = 4
+
+pub fn alarm_name(a: whitecell.engine.Alarm) -> str {
+    match a {
+        .Published => "Sent with git"
+        .Loose => "Left behind"
+        .Weak => "Weak spot"
+        .Doubtful => "To check"
+        .Kept => "In its place"
+    }
+}
+
+/// Forgets the last search and keeps what was chosen.
+pub fn Hunt.restart(mut h: Hunt, now: u64) {
+    let targets = h.targets.clone()
+    h = Hunt { targets, began: now }
+}
+
+pub fn Hunt.add(mut h: Hunt, path: str) {
+    let clean = path.trim().replace("\"", "")
+    if clean.is_empty() { return }
+    for t in h.targets { if whitecell.host.same_path(t) == whitecell.host.same_path(clean) { return } }
+    h.targets.push(clean)
+}
+
+pub fn Hunt.count(h: Hunt, a: whitecell.engine.Alarm) -> u64 {
+    let n: u64 = 0
+    for g in h.groups { if g.alarm == a { n += 1 } }
+    n
+}
+
+/// Whether Claude took a key for an example.
+pub fn Group.is_example(g: Group) -> bool {
+    if g.judged is .Some(j) { j.verdict == "example" } else { false }
+}
+
+/// Positions of the groups to show, the most urgent first and what Claude took for examples last.
+pub fn Hunt.rows(h: Hunt) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for examples in [false, true] {
+        for a in BY_ALARM {
+            if h.only is .Some(want) && want != a { continue }
+            for i in 0..h.groups.len() {
+                if out.len() >= MAX_ROWS { return out }
+                if h.groups[i].alarm == a && h.groups[i].is_example() == examples { out.push(i) }
+            }
+        }
+    }
+    out
+}
+
+pub fn Hunt.take_event(mut h: Hunt, move e: whitecell.host.KeyEvent) {
+    match move e {
+        .Found { files, ready } => {
+            h.files = files
+            h.ready = ready
+        }
+        .Read { files, bytes } => {
+            h.read = files
+            h.bytes = bytes
+        }
+        .Key { spot } => h.keep(spot)
+        .Skipped { unread, big, away } => {
+            h.unread = unread
+            h.big = big
+            h.away = away
+        }
+        .Finish => h.finished = true
+    }
+}
+
+/// Puts a finding with the others of the same key. The worst place decides how urgent it is.
+pub fn Hunt.keep(mut h: Hunt, move spot: whitecell.host.Spot) {
+    let at = h.spots.len()
+    if h.index.lookup(spot.id) is .Some(i) {
+        h.groups[i].spots.push(at)
+        if spot.alarm > h.groups[i].alarm { h.groups[i].alarm = spot.alarm }
+    } else {
+        h.index.insert(spot.id, h.groups.len())
+        h.groups.push(Group { id: spot.id, owner: spot.owner, masked: spot.masked.clone(), alarm: spot.alarm, spots: [at], judged: .None })
+    }
+    h.spots.push(move spot)
+}
+
+/// The first id no key has yet.
+pub fn Hunt.next_id(h: Hunt) -> u64 {
+    let n: u64 = 0
+    for g in h.groups { if g.id >= n { n = g.id + 1 } }
+    n
+}
+
+/// Positions of the next keys to ask Claude about, the most urgent first.
+pub fn Hunt.unjudged(h: Hunt) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for a in BY_ALARM {
+        for i in 0..h.groups.len() {
+            if out.len() < ASK_KEYS && h.groups[i].alarm == a && h.groups[i].judged is .None { out.push(i) }
+        }
+    }
+    out
+}
+
+/// Puts the most urgent keys first, so their numbers follow the order they are shown in. Only once
+/// the search is over: it breaks `index`.
+pub fn Hunt.settle(mut h: Hunt) {
+    let sorted: Vec<Group> = []
+    for a in BY_ALARM {
+        for g in h.groups { if g.alarm == a { sorted.push(Group { id: g.id, owner: g.owner, masked: g.masked.clone(), alarm: a, spots: g.spots.clone(), judged: g.judged.clone() }) } }
+    }
+    h.groups = sorted
+    h.index = Map.new()
+    h.open = .None
+    h.done = true
+}
+
+/// The last `n` parts of a path.
+pub fn tail_of(path: str, n: u64) -> str {
+    let parts = path.replace("/", "\\").split("\\")
+    let from: u64 = if parts.len() > n { parts.len() - n } else { 0 }
+    let out = ""
+    for i in from..parts.len() { if i > from { out.push("\\") }; out.push(parts[i]) }
+    out
+}
+
+/// What Claude is told about these keys. Neither the keys nor their masked form are in it.
+pub fn Hunt.sheet(h: Hunt, which: Vec<u64>, user: str) -> str {
+    let out = "Found on a Windows computer: ${counted(which.len(), "thing", "things")}\n"
+    for i in which {
+        let spots = h.groups[i].spots.clone()
+        out.push("\n${i + 1}. ${whitecell.engine.advice(h.groups[i].owner).name}. In ${counted(spots.len(), "place", "places")}.\n")
+        for k in 0..spots.len() {
+            if k >= ASK_SPOTS { out.push("   - and ${spots.len() - k} more\n"); break }
+            let s = h.spots[spots[k]].clone()
+            let git = if s.tracked && s.remote != "" { ", sent with git" } else if s.tracked { ", kept in git" } else { "" }
+            out.push("   - ${whitecell.engine.place_name(s.place)}$git: ${whitecell.engine.redact(tail_of(s.path, 3), user)}\n")
+            if s.context != "" { out.push("     ${s.context}\n") }
+        }
+    }
+    out
+}
+
+/// Takes Claude's answer. Numbers it was not asked about are ignored. Answers what to tell the user.
+pub fn Hunt.take_triage(mut h: Hunt, t: Triage) -> str {
+    if t.state == "error" { return whitecell.engine.tidy(t.summary, 500) }
+    if t.state != "ok" { return "" }
+    h.summary = whitecell.engine.tidy(t.summary, 900)
+    for j in t.keys {
+        if j.n > 0 && j.n <= h.groups.len() {
+            h.groups[j.n - 1].judged = .Some(Judged { n: j.n, verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: whitecell.engine.tidy(j.reason, 400) })
+        }
+    }
+    ""
+}
+
+/// The whole search as plain text. Keys stay masked here too.
+pub fn Hunt.as_text(h: Hunt, when: str) -> str {
+    let out = "WhiteCell check-up\n$when\n\nFiles read: ${thousands(h.read)}\nDifferent keys and risks: ${thousands(h.groups.len())}\n"
+    for a in BY_ALARM { out.push("${alarm_name(a)}: ${h.count(a)}\n") }
+    if h.summary != "" { out.push("\nWhat Claude says: ${h.summary}\n") }
+    out.push("\nThis report never has a whole key: only how it begins and its last four characters.\n")
+    for a in BY_ALARM {
+        for i in 0..h.groups.len() {
+            if h.groups[i].alarm != a { continue }
+            let tip = whitecell.engine.advice(h.groups[i].owner)
+            out.push("\n[${alarm_name(a)}] ${i + 1}. ${"${tip.name} ${h.groups[i].masked}".trim()}\n")
+            if h.groups[i].judged is .Some(j) { out.push("  Claude: ${verdict_words(j)} ${j.reason}\n") }
+            out.push("  ${tip.fix}\n")
+            if tip.page != "" { out.push("  ${tip.page}\n") }
+            for k in h.groups[i].spots {
+                out.push("  - ${h.spots[k].path}, line ${h.spots[k].line}\n")
+                if h.spots[k].context != "" { out.push("    ${h.spots[k].context}\n") }
+            }
+        }
+    }
+    out
+}
+
+/// Claude's judgement in words.
+pub fn verdict_words(j: Judged) -> str {
+    if j.verdict == "example" { return "Looks like an example." }
+    if j.verdict != "real" { return "Not clear whether it is real." }
+    if j.hurry == "now" { "Looks real: change it now." } else if j.hurry == "soon" { "Looks real: change it soon." } else { "Looks real, but there is no rush." }
+}
