@@ -126,14 +126,27 @@ test "the place says how urgent a key is" {
     assert alarm_of(.Named, .Chat, true) == Alarm.Doubtful
     assert place_of("D:\\lib\\test\\certdata\\key.pem") == Place.Trial
     assert alarm_of(.PrivateKey, .Trial, true) == Alarm.Doubtful && alarm_of(.Github, .Trial, true) == Alarm.Published
+    assert place_of("D:\\shop\\src\\pay.test.ts") == Place.Trial && place_of("D:\\shop\\.env.example") == Place.Trial
+    // A password in a settings file is where it belongs, unless git sends that file to a server.
+    assert alarm_of(.Named, .Settings, false) == Alarm.Kept && alarm_of(.Named, .Settings, true) == Alarm.Published
+    assert place_of("D:\\shop\\storage\\secrets\\google.json") == Place.Store && place_of("D:\\shop\\src\\secrets\\load.py") == Place.Project
+    // Programs keep their own sign-ins in AppData, but people write in some corners of it.
+    assert place_of("C:\\Users\\ana\\AppData\\Roaming\\obs-studio\\basic.json") == Place.Store && place_of("C:\\Users\\ana\\AppData\\Local\\Temp\\x.txt") == Place.Temporary
+    assert place_of("C:\\Users\\ana\\AppData\\Local\\Packages\\Microsoft.MicrosoftStickyNotes_8w\\LocalState\\plum.sqlite") == Place.Project
+    // A saved web page is full of keys made for its visitors.
+    assert place_of("D:\\shop\\saved\\video.html") == Place.Page
+    assert alarm_of(.Google, .Page, true) == Alarm.Doubtful && alarm_of(.Github, .Page, false) == Alarm.Loose
 }
 
 test "programs, pictures and folders of libraries are not worth reading" {
     for name in ["a.exe", "PHOTO.PNG", "x.tar", "package-lock.json"] { assert !worth_reading(name) }
     for name in [".env", "notes.txt", "app.js", "id_rsa", "state.vscdb"] { assert worth_reading(name) }
-    assert is_dull("node_modules", false) && !is_dull("src", true)
+    assert is_dull("D:\\app", "node_modules") && !is_dull("D:\\", "src")
     // PowerShell keeps its history in a folder of the user called Windows.
-    assert is_dull("Windows", true) && !is_dull("Windows", false)
+    assert is_dull("C:\\", "Windows") && !is_dull("D:\\docs", "Windows")
+    assert is_dull("C:\\Users\\ana\\.vscode", "extensions") && !is_dull("D:\\shop", "extensions")
+    assert is_dull("C:\\Users\\ana\\AppData\\Local", "Programs") && !is_dull("D:\\", "Programs")
+    assert is_browser(["Local State", "Last Version", "x"]) && !is_browser(["Local State", "x"])
 }
 
 test "a password written by hand and what surrounds it are never shown" {
@@ -167,4 +180,32 @@ test "text from others is cut and cannot turn the reading direction" {
     let short = tidy(long, 100)
     assert short.len() <= 103 && short.ends_with("…")
     assert tidy("plain ñ 你好", 100) == "plain ñ 你好"
+}
+
+test "files made to hold keys are read first" {
+    for path in ["D:\\shop\\.env", "D:\\shop\\server.pem", "C:\\Users\\ana\\ConsoleHost_history.txt"] { assert turn_of(path) == 0 }
+    for path in ["D:\\shop\\app.py", "D:\\notes.txt"] { assert turn_of(path) == 1 }
+    for path in ["D:\\page.html", "D:\\state.vscdb", "D:\\data"] { assert turn_of(path) == 2 }
+}
+
+test "the quick look at a word lets every known beginning through" {
+    for s in SHAPES {
+        let m: [u8] = s.mark
+        assert starts_shape(m[0], m[1])
+    }
+}
+
+test "long words are measured like short ones" {
+    let all: [u8] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcdefghij"
+    for n in 1..all.len() {
+        for c in 0u64..256 {
+            if word(c.to_u8()) { continue }
+            let d = std.bytes.Bytes.new()
+            d.push_bytes(all[..n])
+            d.push_byte(c.to_u8())
+            d.push_str("after")
+            assert run_len(d, 0) == n
+        }
+        assert run_len(all[..n], 0) == n
+    }
 }

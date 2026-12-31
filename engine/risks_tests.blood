@@ -27,6 +27,10 @@ test "text from outside that ends up as an order is found" {
     assert seen("py", "os.system(f\"ping {host}\")") == Option<Owner>.Some(.BuiltCommand)
     assert seen("py", "cur.execute(f\"SELECT * FROM users WHERE id = {uid}\")") == Option<Owner>.Some(.BuiltQuery)
     assert seen("js", "db.query(\"SELECT * FROM users WHERE id = \" + id)") == Option<Owner>.Some(.BuiltQuery)
+    for line in ["$$db->query(\"SELECT * FROM users WHERE id = $$id\");", "$$q = \"SELECT * FROM users WHERE name = '\" . $$_GET['n'] . \"'\";"] { assert seen("php", line) == Option<Owner>.Some(.BuiltQuery) }
+    for line in ["cur.execute(\"SELECT * FROM users WHERE name = '%s'\" % name)", "q = 'DELETE FROM users WHERE id = {}'.format(uid)", "rows = await db.fetch(f\"\"\"SELECT * FROM users WHERE id in ({ids})\"\"\")"] {
+        assert seen("py", line) == Option<Owner>.Some(.BuiltQuery)
+    }
     assert seen("js", "db.query(`DELETE FROM carts WHERE id = $${id}`)") == Option<Owner>.Some(.BuiltQuery)
     assert seen("py", "data = pickle.loads(body)") == Option<Owner>.Some(.UnsafeLoad)
     assert seen("py", "cfg = yaml.load(f)") == Option<Owner>.Some(.UnsafeLoad)
@@ -48,9 +52,10 @@ test "ordinary code is left alone" {
         "const m = /a+/.exec(req.query.q)", "User.find().exec(done)", "// eval(req.body.x) was here", "db.query(\"SELECT * FROM users WHERE id = ?\", [id])",
         "const rows = await sql`SELECT * FROM users WHERE id = $${id}`", "log(`Could not select $${a} from $${b}`)", "const agent = new https.Agent({ rejectUnauthorized: true })",
         "execFile(\"git\", [\"log\", name])", "box.innerHTML = \"\"", "const evaluate = medieval(req.body)", "<script dangerouslySetInnerHTML={{ __html: JSON.stringify(data) }} />",
-        "const etag = md5(file)", "exec(\"npm run build\")",
+        "const etag = md5(file)", "exec(\"npm run build\")", "if (!message) return system(state, `unparseable: $${text}`)",
+        "db().prepare(\"DELETE FROM orders WHERE id = ?\").run(`trial-$${id}`)", "pool.query(`SELECT count(*) FROM tasks $${filter}`, [])",
     ] { assert seen("js", line) is .None }
-    for line in ["cfg = yaml.load(f, Loader=yaml.SafeLoader)", "requests.get(url, verify=True)", "# DEBUG = True", "subprocess.run([\"ping\", host])", "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))", "message = f\"Hello {name}\""] {
+    for line in ["cfg = yaml.load(f, Loader=yaml.SafeLoader)", "requests.get(url, verify=True)", "# DEBUG = True", "subprocess.run([\"ping\", host])", "cur.execute(\"SELECT * FROM users WHERE id = %s\", (uid,))", "message = f\"Hello {name}\"", "f\"select kind, status from posts where {column} = :id \"", "op.execute(f\"delete from profiles where {OLD}\")"] {
         assert seen("py", line) is .None
     }
     assert seen("sh", "curl -o tool.zip https://site.org/tool.zip") is .None

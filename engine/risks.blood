@@ -32,7 +32,7 @@ priv const FOREIGN: [str; 9] = ["\\appdata\\", "\\.vscode\\", "\\extensions\\", 
 pub fn code_kind(path: str) -> str {
     let p = std.text.lower(path).replace("/", "\\")
     match place_of(path) {
-        .Project | .Settings | .Downloads => {}
+        .Project | .Settings | .Downloads | .Page => {}
         _ => return ""
     }
     for f in FOREIGN { if p.contains(f) { return "" } }
@@ -82,16 +82,63 @@ priv const FROM_VISITOR: [str; 13] = [
 priv const PHP_VISITOR: [str; 3] = ["$$_get", "$$_post", "$$_request"]
 
 /// Whether the line hands a text to the system's console.
-priv fn runs_command(t: [u8]) -> bool {
-    calls(t, "exec(") || calls(t, "execsync(") || calls(t, "shell_exec(") || calls(t, "system(") || calls(t, "passthru(")
+priv fn runs_command(t: [u8], kind: str) -> bool {
+    calls(t, "exec(") || calls(t, "execsync(") || (one_of(kind, ["php", "rb"]) && (calls(t, "shell_exec(") || calls(t, "system(") || calls(t, "passthru(")))
         || any(t, ["child_process.exec", "os.system(", "os.popen("]) || (has(t, "subprocess.") && has(t, "shell=true"))
 }
 
-priv fn has_query(t: [u8]) -> bool {
-    for quote in ["\"", "'", "`"] {
-        if has(t, "${quote}select ") && has(t, " from ") { return true }
-        if has(t, "${quote}insert into ") || has(t, "${quote}delete from ") { return true }
-        if has(t, "${quote}update ") && has(t, " set ") { return true }
+/// Whether a query for a database starts at `at`.
+priv fn is_query(t: [u8], at: u64) -> bool {
+    let rest = t[at..]
+    (begins(rest, 0, "select ") && has(rest, " from ")) || (begins(rest, 0, "update ") && has(rest, " set ")) || begins(rest, 0, "insert into ") || begins(rest, 0, "delete from ")
+}
+
+/// Whether what goes at `at` of a query is a value, which a visitor may have written. Names of tables and
+/// columns cannot be sent apart, and hardly ever come from outside.
+priv fn is_value(t: [u8], from: u64, at: u64) -> bool {
+    let i = at
+    while i > from && t[i - 1] == ' ' { i -= 1 }
+    if i == from { return false }
+    let c = t[i - 1]
+    if c == '=' || c == '\'' || c == '<' || c == '>' || c == '%' || c == '(' { return true }
+    if c == ',' { return has(t[from..i], " values") || has(t[from..i], " in (") }
+    for w in [" like", " limit", " offset"] { if i >= from + w.len() && begins(t, i - w.len(), w) { return true } }
+    false
+}
+
+/// Whether the quote at `at` opens one of Python's texts with things inside, as in `f"…"`.
+priv fn is_filled(t: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 && t[i - 1] == t[at] { i -= 1 }
+    let marked = false
+    let n: u64 = 0
+    while i > 0 && n < 2 && letter(t[i - 1]) { marked = marked || t[i - 1] == 'f'; i -= 1; n += 1 }
+    marked && (i == 0 || !word(t[i - 1]))
+}
+
+/// Whether the line puts a value from the program inside the text of a query.
+priv fn builds_query(t: [u8], kind: str) -> bool {
+    for i in 0..t.len() {
+        let quote = t[i]
+        if (quote != '"' && quote != '\'' && quote != '`') || !is_query(t, i + 1) { continue }
+        let filled = is_filled(t, i)
+        // Where the query leaves a hole for a value that comes after it.
+        let hole = false
+        let j = i + 1
+        while j < t.len() && t[j] != quote {
+            let here_goes = begins(t, j, "$${") || (filled && t[j] == '{') || (kind == "php" && quote == '"' && t[j] == '$')
+            if (here_goes || t[j] == '{' || begins(t, j, "%s")) && is_value(t, i + 1, j) {
+                if here_goes { return true }
+                hole = true
+            }
+            j += if t[j] == '\\' { 2 } else { 1 }
+        }
+        if j >= t.len() { return false }
+        let k = j + 1
+        while k < t.len() && t[k] == ' ' { k += 1 }
+        if k >= t.len() { return false }
+        if (t[k] == '+' || begins(t, k, ". $$") || begins(t, k, ".$$")) && is_value(t, i + 1, j) { return true }
+        return hole && (t[k] == '%' || begins(t, k, ".format("))
     }
     false
 }
@@ -109,11 +156,11 @@ priv fn risk_in(t: [u8], kind: str) -> Option<Owner> {
     if has(t, "disable row level security") { return .Some(.OpenData) }
 
     let sent = any(t, FROM_VISITOR) || any(t, PHP_VISITOR)
-    if sent && (calls(t, "eval(") || has(t, "new function(") || runs_command(t)) { return .Some(.RunsInput) }
+    if sent && (calls(t, "eval(") || has(t, "new function(") || runs_command(t, kind)) { return .Some(.RunsInput) }
     if kind == "php" && any(t, PHP_VISITOR) && (calls(t, "include") || calls(t, "require")) { return .Some(.RunsInput) }
-    if runs_command(t) && is_glued(t) { return .Some(.BuiltCommand) }
+    if runs_command(t, kind) && is_glued(t) { return .Some(.BuiltCommand) }
     // These libraries take the pieces apart on their own.
-    if has_query(t) && is_glued(t) && !any(t, ["sql`", "sql<", "sql.raw`", "gql`"]) { return .Some(.BuiltQuery) }
+    if builds_query(t, kind) && !any(t, ["sql`", "sql<", "sql.raw`", "gql`"]) { return .Some(.BuiltQuery) }
 
     if any(t, ["pickle.loads(", "yaml.unsafe_load(", "unserialize($$", "new binaryformatter("]) { return .Some(.UnsafeLoad) }
     if kind == "py" && has(t, "yaml.load(") && !has(t, "loader") { return .Some(.UnsafeLoad) }
@@ -132,25 +179,80 @@ priv fn risk_in(t: [u8], kind: str) -> Option<Owner> {
     .None
 }
 
+/// What a line needs at least one of to be a risk: a piece of every rule in `risk_in`, in lower case and with
+/// four characters or more. Most lines have none and need no more looking.
+priv const CLUES: [str; 47] = [
+    "unauthorized", "verify", "unverified", "danger", "algorithms", "row level", "allow ", ".read\"", ".write\"", "allow-origin", "allow_"
+    "eval(", "new function(", "exec(", "execsync(", "process.exec", "system(", "passthru(", "popen(", "shell=true", "$$_get", "$$_post", "$$_request"
+    "select ", "insert into ", "delete from ", "update ", "pickle.loads(", "unsafe_load(", "unserialize(", "binaryformatter(", "yaml.load("
+    "md5(", "sha1(", "hashlib.", "'md5'", "'sha1'", "\"md5\"", "\"sha1\"", "v-html=", "mark_safe(", ".innerhtml", "debug", "curl ", "wget ", "chmod ", "privileged:",
+]
+/// The same for the console of Windows.
+priv const SHELL_CLUES: [str; 3] = ["irm ", "iwr ", "invoke-"]
+
+/// Tells in one pass where a clue may start. For each of its first four places, which clues have a letter there.
+priv struct Sieve { words: Vec<str>, one: [u64; 256], two: [u64; 256], three: [u64; 256], four: [u64; 256] }
+
+priv fn cased(c: u8, up: bool) -> u64 { if up && c >= 'a' && c <= 'z' { (c - 32).to_u64() } else { c.to_u64() } }
+
+priv fn new_sieve(kind: str) -> Sieve {
+    let s = Sieve { words: [], one: [0; 256], two: [0; 256], three: [0; 256], four: [0; 256] }
+    for w in CLUES { s.words.push(w.clone()) }
+    if kind == "ps1" { for w in SHELL_CLUES { s.words.push(w.clone()) } }
+    for k in 0..s.words.len() {
+        let w: [u8] = s.words[k]
+        let bit = 1u64 << k
+        for up in [false, true] {
+            s.one[cased(w[0], up)] |= bit
+            s.two[cased(w[1], up)] |= bit
+            s.three[cased(w[2], up)] |= bit
+            s.four[cased(w[3], up)] |= bit
+        }
+    }
+    s
+}
+
+/// Where the first clue from `at` on starts, or `d.len()`.
+priv fn next_clue(s: Sieve, d: [u8], at: u64) -> u64 {
+    let i = at
+    while i + 4 <= d.len() {
+        let may = s.one[d[i].to_u64()] & s.two[d[i + 1].to_u64()] & s.three[d[i + 2].to_u64()] & s.four[d[i + 3].to_u64()]
+        while may != 0 {
+            let k = may.trailing_zeros()
+            if here(d, i, s.words[k]) { return i }
+            may &= may - 1
+        }
+        i += 1
+    }
+    d.len()
+}
+
 /// Looks for risks in the lines that start in `d[from..to]`. Lines count from the start of `d`.
 /// Every risk of one kind has the same `value`, so the window shows them together.
 pub fn find_risks(d: [u8], from: u64, to: u64, kind: str, user: str, mut out: Vec<Hit>) {
     let i = from
     while i > 0 && i < to && d[i - 1] != '\n' { i += 1 }
-    if i >= to { return }
-    let line = 1 + std.bytes.count_byte(d[0..i], '\n')
+    let sieve = new_sieve(kind)
+    let line: u64 = 1
+    let counted: u64 = 0
     let told: u64 = 0
     while i < to {
-        let end = std.bytes.find_byte(d, i, d.len(), '\n')
-        if end - i >= 8 && end - i <= PACKED {
-            if risk_in(lowered(d[i..end]), kind) is .Some(owner) {
-                let shown = blank_out(redact(text_of(d[i..end]), user))
+        let clue = next_clue(sieve, d, i)
+        // The line that holds the clue.
+        let start = clue
+        while start > i && d[start - 1] != '\n' { start -= 1 }
+        if clue >= d.len() || start >= to { return }
+        let end = std.bytes.find_byte(d, clue, d.len(), '\n')
+        if end - start >= 8 && end - start <= PACKED {
+            if risk_in(lowered(d[start..end]), kind) is .Some(owner) {
+                line += std.bytes.count_byte(d[counted..start], '\n')
+                counted = start
+                let shown = blank_out(redact(text_of(d[start..end]), user))
                 out.push(Hit { owner, value: "risk $owner", masked: "", line, context: tidy(shown.trim(), 400) })
                 told += 1
                 if told >= MOST_RISKS { return }
             }
         }
         i = end + 1
-        line += 1
     }
 }

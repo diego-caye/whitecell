@@ -101,9 +101,9 @@ priv const NAMES: [str; 12] = [
     "password", "passwd", "contraseña", "contrasena", "secret", "token", "api_key", "apikey", "api-key", "access_key", "pwd", "passphrase",
 ]
 /// Names that hold one of those words and still are no secret.
-priv const NO_SECRET: [str; 22] = [
+priv const NO_SECRET: [str; 23] = [
     "public", "path", "file", "url", "type", "name", "length", "count", "tokens", "tokeniz", "field", "label", "policy", "hash", "expir", "prefix", "_id", "regex",
-    "encryption", "dialog", "version", "algorithm",
+    "encryption", "encrypted", "dialog", "version", "algorithm",
 ]
 /// How far a line may run before the file is taken for one that a tool packed, full of other
 /// people's values.
@@ -326,6 +326,21 @@ priv fn shape_at(d: [u8], at: u64) -> Option<(u64, u64)> {
     .None
 }
 
+/// Whether some beginning in `SHAPES` has these two letters, so most words need no more looking.
+priv fn starts_shape(a: u8, b: u8) -> bool {
+    match a {
+        's' => b == 'k' || b == 'b' || b == 'h'
+        'x' => b == 'a' || b == 'o'
+        'g' => b == 's' || b == 'h' || b == 'i' || b == 'l'
+        'r' => b == 'k' || b == '8'
+        'p' => b == 'p' || b == 'y'
+        'n' => b == 'p' || b == 't'
+        'A' => b == 'I' || b == 'Q' || b == 'K' || b == 'P'
+        'w' | 'l' | 'f' | 'h' | 'd' | 'G' | 'S' | 'P' => true
+        _ => false
+    }
+}
+
 /// What only some shapes have to meet.
 priv fn passes(o: Owner, body: [u8]) -> bool {
     match o {
@@ -366,6 +381,7 @@ priv fn word_key(d: [u8], i: u64, n: u64, now: i64) -> Option<(u64, Owner, str)>
         if session_at(d, i, now) is .Some((end, o)) { return .Some((end, o, "eyJ")) }
         return .None
     }
+    if !starts_shape(c, d[i + 1]) { return .None }
     if shape_at(d, i) is .Some((k, end)) {
         let s = SHAPES[k]
         let body = d[i + s.mark.len()..end]

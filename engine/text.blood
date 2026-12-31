@@ -62,8 +62,17 @@ priv fn word(c: u8) -> bool {
     (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
 }
 
+/// The characters of `word`, as `find_stop_nibble_not` takes them: a bit for each high half of a byte
+/// that has some, and which low halves go with it.
+priv const WORD_LOW: [u8; 16] = [26, 30, 30, 30, 30, 30, 30, 30, 30, 30, 28, 4, 4, 5, 4, 12]
+priv const WORD_HIGH: [u8; 16] = [0, 0, 1, 2, 4, 8, 4, 16, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// How long the word that starts at `from` is. Packed files have words of many thousands.
 priv fn run_len(d: [u8], from: u64) -> u64 {
     let i = from
-    while i < d.len() && word(d[i]) { i += 1 }
+    while i < d.len() && word(d[i]) {
+        i += 1
+        if i - from == 24 { return std.bytes.find_stop_nibble_not(d, i, d.len(), WORD_LOW, WORD_HIGH) - from }
+    }
     i - from
 }

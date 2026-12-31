@@ -9,9 +9,8 @@ priv const FIRST: u64 = 65536
 priv const BEHIND: u64 = 256
 /// Text files bigger than this are left out, and the window says so.
 priv const LONGEST: u64 = 268435456
-/// Files read between two looks at the window this job works for.
-pub const BATCH: u64 = 2048
-priv const AT_ONCE: u64 = 8
+/// Files read between two looks at the program this job works for, which shows the progress then.
+pub const BATCH: u64 = 512
 
 /// What a check-up tells, one line each. A saved check-up is a file of these.
 @derive(Eq, Show, std.Json)
@@ -30,8 +29,8 @@ pub enum KeyEvent {
     Sum { by: str, text: str }
 }
 
-/// One finding in one file. `id` is the same for the same key, or kind of risk, in another file, and is only a count: it
-/// says nothing about the key.
+/// One finding in one file. `id` is the same for the same key, or kind of risk, in another file, and for all the sessions
+/// of one file. It is only a count: it says nothing about the key.
 @derive(Eq, Show, std.Json)
 pub struct Spot {
     pub id: u64
@@ -67,13 +66,15 @@ priv struct Shelf { files: Vec<str>, folders: Vec<str>, unread: bool }
 
 priv fn list_folder(dir: str) -> Shelf needs { std.sys.Fs } {
     let shelf = Shelf { files: [], folders: [], unread: false }
-    let top = dir.len() <= 3
     match move try std.sys.Fs.list_lossless(dir) {
         .Ok(found) => {
+            let names: Vec<str> = []
+            for e in found.entries { if e.kind is .File { names.push(e.name.clone()) } }
+            if whitecell.engine.is_browser(names) { return shelf }
             for e in found.entries {
                 if e.kind is .File { if whitecell.engine.worth_reading(e.name) { shelf.files.push(join(dir, e.name)) } }
                 else if e.kind is .Dir {
-                    if !whitecell.engine.is_dull(e.name, top) { shelf.folders.push(join(dir, e.name)) }
+                    if !whitecell.engine.is_dull(dir, e.name) { shelf.folders.push(join(dir, e.name)) }
                     // Its settings name the server a project is sent to, sometimes with the key inside.
                     else if e.name == ".git" { shelf.files.push(join(join(dir, e.name), "config")) }
                 }
@@ -82,6 +83,16 @@ priv fn list_folder(dir: str) -> Shelf needs { std.sys.Fs } {
         .Err(_) => shelf.unread = true
     }
     shelf
+}
+
+/// Puts first the files made to hold keys and then those that people write, so what matters is told
+/// soon and data comes last.
+priv fn in_turn(files: Vec<str>) -> Vec<str> {
+    let turns: [Vec<str>; 3] = [[], [], []]
+    for f in files { turns[whitecell.engine.turn_of(f)].push(f.clone()) }
+    let out: Vec<str> = []
+    for t in turns { for f in t { out.push(f.clone()) } }
+    out
 }
 
 /// Lists every file worth reading under `roots`, a level of folders at a time.
@@ -107,7 +118,7 @@ priv fn list_readable(roots: Vec<str>, fd: std.os.Fd) -> (Vec<str>, u64) needs {
         }
         tell(fd, .Found { files: files.len(), ready: false })?
     }
-    (files, unread)
+    (in_turn(files), unread)
 }
 
 /// Whether the start of a file is readable text. Zero bytes give the others away.
@@ -269,7 +280,7 @@ pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: 
     while at < files.len() {
         if (try std.sys.Process.kill(parent, 0)).ok() is .None { return }
         let end = if at + BATCH < files.len() { at + BATCH } else { files.len() }
-        let taken = std.tasks.par_map_dynamic(files[at..end], AT_ONCE, { path => take(path, sight) })
+        let taken = std.tasks.par_map_dynamic(files[at..end], 1, { path => take(path, sight) })
         for i in 0..taken.len() {
             bytes += taken[i].bytes
             if taken[i].unread { unread += 1 }
@@ -281,7 +292,9 @@ pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: 
             let (tracked, remote) = projects.ask(path)
             for h in taken[i].hits {
                 let id = first + ids.len()
-                if ids.lookup(h.value) is .Some(old) { id = old } else { ids.insert(h.value.clone(), id) }
+                // A program writes down a new session each time it opens.
+                let same = if h.owner is .Session { "sessions of $path" } else { h.value.clone() }
+                if ids.lookup(same) is .Some(old) { id = old } else { ids.insert(same, id) }
                 tell(fd, .Key { spot: Spot {
                     id, owner: h.owner, masked: h.masked.clone(), path: path.clone(), line: h.line, context: h.context.clone()
                     place, alarm: whitecell.engine.alarm_of(h.owner, place, tracked && remote != ""), tracked, remote: remote.clone()

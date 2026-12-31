@@ -3,7 +3,7 @@ namespace whitecell.engine
 
 /// `Store` is where a program keeps its own session on purpose.
 @derive(Copy, Eq, Show, std.Json)
-pub enum Place { Settings, Store, History, Chat, Console, Downloads, Trash, Log, Temporary, Trial, Project }
+pub enum Place { Settings, Store, History, Chat, Console, Downloads, Trash, Log, Temporary, Trial, Page, Project }
 
 pub fn place_name(p: Place) -> str {
     match p {
@@ -17,13 +17,15 @@ pub fn place_name(p: Place) -> str {
         .Log => "Program log"
         .Temporary => "Temporary files"
         .Trial => "Tests or examples"
+        .Page => "Web page"
         .Project => "Other files"
     }
 }
 
-priv const STORES: [str; 13] = [
+priv const STORES: [str; 16] = [
     "\\.claude\\.credentials.json", "\\.aws\\credentials", "\\.docker\\config.json", "\\.kube\\config", "\\.git-credentials", "\\.npmrc", "\\.pypirc",
-    "\\github cli\\hosts.yml", "\\gh\\hosts.yml", "\\.codex\\auth.json", "\\.gemini\\", "\\gcloud\\", "\\.config\\anthropic\\",
+    "\\github cli\\hosts.yml", "\\gh\\hosts.yml", "\\.codex\\auth.json", "\\.gemini\\", "\\gcloud\\", "\\.config\\anthropic\\"
+    "\\.claude\\sessions\\", "\\.claude.json", "\\.android\\adbkey",
 ]
 priv const CHATS: [str; 9] = [
     "\\.claude\\", "\\.codex\\", "\\.cursor\\", "\\.continue\\", "\\.aider", "\\claude\\local-agent-mode-sessions\\", "\\.windsurf\\", "\\copilot-chat\\", "\\chatsessions\\",
@@ -44,9 +46,15 @@ pub fn place_of(path: str) -> Place {
     let e = ext(name)
     if e == "log" || p.contains("\\logs\\") { return .Log }
     for t in TRIALS { if p.contains(t) { return .Trial } }
+    for t in ["_test.", "_tests.", ".test.", ".spec.", ".example", ".sample", ".template"] { if name.contains(t) { return .Trial } }
+    if name.starts_with("test_") { return .Trial }
+    if (p.contains("\\secrets\\") || p.contains("\\.secrets\\")) && one_of(e, ["", "json", "txt", "yml", "yaml"]) { return .Store }
     if is_settings(name) { return .Settings }
+    if one_of(e, ["html", "htm", "mhtml"]) { return .Page }
     if p.contains("\\downloads\\") || p.contains("\\desktop\\") || p.contains("\\descargas\\") || p.contains("\\escritorio\\") { return .Downloads }
     if p.contains("\\appdata\\local\\temp\\") { return .Temporary }
+    // There, each program keeps its own things. People write in the notes of Windows.
+    if p.contains("\\appdata\\") && !p.contains("stickynotes") { return .Store }
     .Project
 }
 
@@ -75,18 +83,42 @@ priv const DULL: [str; 35] = [
 /// Only at the top of a disk: people's own folders hold others with these names.
 priv const SYSTEM: [str; 5] = ["windows", "program files", "program files (x86)", "system volume information", "recovery"]
 
-/// Whether to pass over a folder. `top` is whether it hangs straight from a disk.
-pub fn is_dull(folder: str, top: bool) -> bool {
-    let name = std.text.lower(folder)
-    one_of(name, DULL) || (top && one_of(name, SYSTEM))
+/// Programs that somebody installed, by the end of their folder.
+priv const INSTALLED: [str; 11] = [
+    "\\appdata\\local\\programs", "\\appdata\\local\\npm-cache", "\\appdata\\roaming\\python", "\\appdata\\local\\pip", "\\appdata\\local\\pnpm", "\\roblox\\versions", "\\google\\cloud sdk"
+    "\\.vscode\\extensions", "\\.cursor\\extensions", "\\.windsurf\\extensions", "\\.claude\\plugins",
+]
+
+/// Whether to pass over the folder `name` of `dir`.
+pub fn is_dull(dir: str, name: str) -> bool {
+    let low = std.text.lower(name)
+    // What hangs straight from a disk, such as `C:\`.
+    if one_of(low, DULL) || (dir.len() <= 3 && one_of(low, SYSTEM)) { return true }
+    let whole = "${std.text.lower(dir)}\\$low".replace("/", "\\")
+    for end in INSTALLED { if whole.ends_with(end) { return true } }
+    false
+}
+
+/// Whether a folder with these files is where a browser keeps its own data: thousands of files, and
+/// the sessions in them are where they belong.
+pub fn is_browser(names: [str]) -> bool { one_of("Local State", names) && one_of("Last Version", names) }
+
+/// What to read first: 0 for the files made to hold keys, 1 for those that people write and 2 for the rest.
+pub fn turn_of(path: str) -> u64 {
+    let name = leaf(path)
+    if is_settings(name) || std.text.lower(name).ends_with("_history") || name == ".git-credentials" || name == "ConsoleHost_history.txt" { return 0 }
+    if depth_of(path) is .None { 2 } else { 1 }
 }
 
 /// Kinds of file that hold no readable text.
-priv const BINARY: [str; 78] = [
+priv const BINARY: [str; 113] = [
     "exe", "dll", "sys", "pdb", "lib", "obj", "o", "a", "so", "dylib", "node", "wasm", "pyc", "pyd", "class", "msi", "cab", "msix", "appx", "ocx", "mui", "cat", "etl", "evtx",
     "png", "jpg", "jpeg", "gif", "webp", "ico", "icns", "bmp", "svg", "tif", "tiff", "psd", "heic", "avif", "mp3", "mp4", "m4a", "m4v", "mov", "mkv", "avi", "wav", "ogg", "opus", "flac", "webm",
     "zip", "7z", "rar", "gz", "tgz", "xz", "bz2", "zst", "br", "tar", "jar", "whl", "nupkg", "vsix", "iso", "vdi", "vmdk", "vhd", "vhdx",
-    "ttf", "otf", "woff", "woff2", "eot", "pdf", "asar", "safetensors", "gguf",
+    "ttf", "otf", "woff", "woff2", "eot", "pdf", "asar", "tfm", "vf", "pfb", "htf",
+    // Models and data of an AI, and of three-dimensional scenes and games.
+    "safetensors", "gguf", "pth", "pt", "ckpt", "onnx", "tflite", "bin", "npy", "npz", "parquet", "h5", "nvph", "fbx", "blend", "blend1", "glb", "hdr", "exr", "dds", "pak", "ucas", "utoc", "replay", "sav", "mca",
+    "pack", "idx", "rev", "pma", "dmp", "dxcache", "lnk",
 ]
 
 /// Whether a file is worth opening, from its name alone.
@@ -107,11 +139,14 @@ pub enum Alarm { Doubtful, Kept, Weak, Loose, Published }
 /// How urgent one finding in one file is. `shared` is whether git sends that file to a server.
 pub fn alarm_of(o: Owner, p: Place, shared: bool) -> Alarm {
     if is_risk(o) { return if is_mild(o) { .Doubtful } else { .Weak } }
-    if o == Owner.Named || o == Owner.Session { return .Doubtful }
-    // Programs that encrypt are tested with private keys made up for it.
-    if o == Owner.PrivateKey && p == Place.Trial { return .Doubtful }
+    let on_purpose = p == Place.Store || p == Place.Settings
+    if o == Owner.Named || o == Owner.Session { return if !on_purpose { .Doubtful } else if shared { .Published } else { .Kept } }
+    // Tests use private keys and addresses made up for them.
+    if (o == Owner.PrivateKey || o == Owner.Address) && p == Place.Trial { return .Doubtful }
+    // Every visitor of a page gets the Google keys in it, so they are made to be seen.
+    if o == Owner.Google && p == Place.Page { return .Doubtful }
     if o == Owner.StripeTest { return .Kept }
     if shared { return .Published }
-    if p == Place.Store || p == Place.Settings { return .Kept }
+    if on_purpose { return .Kept }
     .Loose
 }
