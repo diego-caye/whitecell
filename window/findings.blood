@@ -136,7 +136,8 @@ priv fn finding_row(s: State, i: u64, mut v: ui.View<Msg>) {
             v.col("id", ui.Box { gap: 3.0 }) { mut v =>
                 v.row("name", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                     tag(mut v, "what", tip.name, 14.0, ui.FACE_SEMIBOLD, ink())
-                    if g.masked != "" { tag(mut v, "key", g.masked, 12.0, ui.FACE_MONO, soft()) }
+                    let mark = s.hunt.mark(i)
+                    if mark != "" { tag(mut v, "key", mark, 12.0, ui.FACE_MONO, soft()) }
                 }
                 let first = whitecell.domain.short(s.hunt.seen_from(s.hunt.spots[g.spots[0]].path), 72)
                 say(mut v, "where", if g.spots.len() == 1 { first } else { "$first and ${whitecell.domain.counted(g.spots.len() - 1, "more place", "more places")}" }, 12.5, ui.FACE_REGULAR, soft())

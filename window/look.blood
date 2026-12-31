@@ -105,10 +105,12 @@ pub fn push(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, enabled: bool
     }
     if !enabled {
         let _ = move msg
-        let st = v.style(ui.Style { opacity: 0.35, ..base })
+        // Faded all together, a dark button would have words that cannot be read.
+        let dark = kind is .Main
+        let st = v.style(ui.Style { bg: .Some(if dark { line() } else { bg }), opacity: if dark { 1.0 } else { 0.45 }, ..base })
         v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: h }, style: st }) { mut v =>
             v.describe(ui.DISABLED, "")
-            let words = v.style(ui.Style { font: base.font, color: .Some(fg) })
+            let words = v.style(ui.Style { font: base.font, color: .Some(if dark { soft() } else { fg }) })
             v.text("t", label, words)
         }
         return

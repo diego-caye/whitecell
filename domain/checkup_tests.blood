@@ -168,3 +168,18 @@ test "a new check-up keeps the opinions and tells what was cured" {
     let same = from_events("{\"Began\":{\"who\":\"You\",\"at\":200,\"pid\":1,\"roots\":[]}}\n${h.events()}")
     assert same.cured == 1 && same.since == 100
 }
+
+test "a password is told by its name and never by its value" {
+    let h = Hunt {}
+    for (i, line) in [(0u64, "- GMAIL_APP_PASSWORD=[KEY]"), (1, "{\"user\":\"ana\", \"db_password\": \"[KEY]\"}"), (2, "[KEY]"), (3, "contrase\u{f1}a: [KEY]")] {
+        let s = spot(i, "C:\\a\\$i.yml", .Loose)
+        s.owner = .Named
+        s.masked = ""
+        s.context = line.clone()
+        h.keep(s)
+    }
+    h.keep(spot(9, "C:\\a\\x.log", .Loose))
+    h.settle()
+    assert h.mark(0) == "GMAIL_APP_PASSWORD" && h.mark(1) == "db_password" && h.mark(2) == "" && h.mark(3) == "contrase\u{f1}a"
+    assert h.mark(4) == "ghp_…QtB1"
+}

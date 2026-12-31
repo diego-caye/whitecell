@@ -234,6 +234,21 @@ pub fn Hunt.steps(h: Hunt, i: u64) -> Vec<str> {
     [fix]
 }
 
+/// What tells finding `i` from others of its kind: how the key looks once masked or, for a password, the name it goes by.
+pub fn Hunt.mark(h: Hunt, i: u64) -> str {
+    let g = h.groups[i]
+    if g.masked != "" || is_risk(g.owner) { return g.masked.clone() }
+    let line = h.spots[g.spots[0]].context.clone()
+    let end = line.find("[KEY]") ?? 0
+    let b: [u8] = line
+    while end > 0 && (b[end - 1] == ' ' || b[end - 1] == ':' || b[end - 1] == '=' || b[end - 1] == '"' || b[end - 1] == '\'' || b[end - 1] == '>') { end -= 1 }
+    let from = end
+    while from > 0 && b[from - 1] > ' ' && b[from - 1] != '"' && b[from - 1] != '\'' && b[from - 1] != ',' && b[from - 1] != '<' && b[from - 1] != '{' && b[from - 1] != '(' { from -= 1 }
+    if end - from > 40 { return "" }
+    let name: view str = line[from..end]
+    name.to_owned()
+}
+
 /// Where to change the key of finding `i`, or to read about the risk. `""` if nobody else can have seen the key.
 pub fn Hunt.page(h: Hunt, i: u64) -> str {
     let g = h.groups[i]
@@ -352,7 +367,7 @@ pub fn Hunt.as_text(h: Hunt, when: str) -> str {
         for i in 0..h.groups.len() {
             if h.groups[i].alarm != a { continue }
             let tip = advice(h.groups[i].owner)
-            out.push("\n[${alarm_name(a)}] ${i + 1}. ${"${tip.name} ${h.groups[i].masked}".trim()}\n")
+            out.push("\n[${alarm_name(a)}] ${i + 1}. ${"${tip.name} ${h.mark(i)}".trim()}\n")
             if h.groups[i].judged is .Some(j) { out.push("  ${j.by}: ${verdict_words(j)} ${j.reason}\n") }
             for step in h.steps(i) { out.push("  $step\n") }
             if h.page(i) != "" { out.push("  ${h.page(i)}\n") }

@@ -17,7 +17,7 @@ pub struct Finding {
     /// `key` or `risk`.
     pub kind: str
     pub urgency: str
-    /// How the key begins and its last four characters, or `""` for a risk.
+    /// How the key begins and its last four characters, the name a password goes by, or `""` for a risk.
     pub masked: str
     pub places: Vec<PlaceSeen>
     pub more_places: u64
@@ -72,7 +72,7 @@ pub fn finding(h: whitecell.domain.Hunt, i: u64, most: u64) -> Finding {
     if g.judged is .Some(j) { opinion = .Some(Opinion { by: j.by.clone(), verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() }) }
     Finding {
         n: i + 1, what: tip.name, kind: if whitecell.domain.is_risk(g.owner) { "risk" } else { "key" }, urgency: urgency_word(g.alarm)
-        masked: g.masked.clone(), places, more_places: more, how_to_fix: how, page: h.page(i), opinion
+        masked: h.mark(i), places, more_places: more, how_to_fix: how, page: h.page(i), opinion
     }
 }
 
