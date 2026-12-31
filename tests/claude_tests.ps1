@@ -102,6 +102,7 @@ $fake = Start-Job -ArgumentList $port, $invented, $answer {
     while ($true) {
         $c = $l.GetContext()
         $path = $c.Request.Url.AbsolutePath
+        if ($path -eq '/bye') { $c.Response.Close(); $l.Stop(); return }
         $body = if ($path -eq '/v1/models') { '{"data":[{"id":"claude-sonnet-5-6"},{"id":"claude-opus-5-6"}]}' }
             else { ConvertTo-Json -Compress -Depth 5 @{ stop_reason = 'end_turn'; content = @(@{ type = 'text'; text = $answer }) } }
         if ($c.Request.Headers['x-api-key'] -cne $good) { $c.Response.StatusCode = 401; $body = '{"error":{"message":"invalid x-api-key"}}' }
@@ -133,7 +134,12 @@ try {
         $r.ok -and $r.summary -eq 'Start with 2.' -and $r.keys.Count -eq 1 -and $r.keys[0].hurry -eq 'now' -and -not (ConvertTo-Json -Depth 5 $r).Contains('sk-ant')
     }
     Test-That 'a damaged key is explained' { [IO.File]::WriteAllText($KeyFile, 'x'); (Invoke-Job (& $typed '' 'four plain words here')).text -match 'damaged' }
-} finally { Stop-Job $fake; Remove-Job $fake -Force; Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue }
+} finally {
+    # Stopping a job that waits for a request takes a minute: the server is asked to leave instead.
+    try { [void](Invoke-WebRequest "http://127.0.0.1:$port/bye" -UseBasicParsing -TimeoutSec 5) } catch { }
+    [void](Wait-Job $fake -Timeout 5); Remove-Job $fake -Force
+    Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host "$script:passed passed, $script:failed failed"
 exit [int]($script:failed -gt 0)

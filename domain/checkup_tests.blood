@@ -169,6 +169,32 @@ test "a new check-up keeps the opinions and tells what was cured" {
     assert same.cured == 1 && same.since == 100
 }
 
+priv fn password(id: u64, alarm: Alarm, name: str) -> Spot {
+    let s = spot(id, "C:\\a\\.env", alarm)
+    s.owner = .Named
+    s.masked = ""
+    s.context = "$name=[KEY]"
+    s
+}
+
+test "an opinion about a shared password does not follow it to its place" {
+    let old = Hunt { at: 100, targets: ["C:\\a"] }
+    old.keep(password(0, .Published, "DB_PASSWORD"))
+    old.keep(password(1, .Published, "MAIL_PASSWORD"))
+    old.settle()
+    for n in 1..=old.groups.len() { assert old.judge(n, Judged { by: "Claude", verdict: "real", hurry: "now", reason: "It is shared with git." }) }
+    let cured = Hunt { at: 200, targets: ["C:\\a"] }
+    cured.keep(password(0, .Kept, "DB_PASSWORD"))
+    cured.settle()
+    assert cured.inherit(old).len() == 0 && cured.groups[0].judged is .None
+    // Two passwords of the same file are two findings: one is cured and the other is not.
+    let half = Hunt { at: 200, targets: ["C:\\a"] }
+    half.keep(password(0, .Published, "MAIL_PASSWORD"))
+    half.settle()
+    half.compare(old)
+    assert half.inherit(old).len() == 1 && half.cured == 1
+}
+
 test "a password is told by its name and never by its value" {
     let h = Hunt {}
     for (i, line) in [(0u64, "- GMAIL_APP_PASSWORD=[KEY]"), (1, "{\"user\":\"ana\", \"db_password\": \"[KEY]\"}"), (2, "[KEY]"), (3, "contrase\u{f1}a: [KEY]")] {

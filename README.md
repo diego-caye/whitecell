@@ -101,7 +101,9 @@ This is optional. **Ask Claude** sends up to 60 findings at a time: what each on
 ![The text that Claude will get, finding by finding, with a button to leave each one out](docs/ask.png)
 
 - **What is sent.** You see it all before accepting, and can leave out any finding. WhiteCell takes out the keys, your user name and e-mail addresses, but file names, server addresses and the rest of each line stay, so read it.
-- **How far to trust it.** Claude can be wrong. It only sees the lines found, not your whole project. Its answer is shown next to each finding, but never moves one to another group or takes it off the list.
+- **How far to trust it.** Claude can be wrong. It only sees the lines found, not your whole project. Its answer is shown next to each finding, but never moves one to another group or takes it off the list. Once you cure a finding, what it said about it is gone.
+
+![Claude's answer: a summary of where to start, and its opinion under each finding](docs/answered.png)
 
 There are two ways to do it, in the **Claude** screen, where you also choose the model and can try that it works.
 
@@ -136,7 +138,7 @@ irm https://claude.ai/install.ps1 | iex
    - **For good.** Search *environment variables* in the Start menu, open *Edit environment variables for your account*, and create `CLAUDE_CODE_OAUTH_TOKEN` with the token as its value. Then open WhiteCell again. Any program you run can read it there.
 4. In the **Claude** screen press **Test it**. It should say *Claude Code is installed and has a token*, and how much of your plan is used.
 
-![The Claude screen: the plan is chosen, the test worked and the limits of the plan are shown](docs/claude.png)
+![The Claude screen: the plan is chosen, Claude Code has a token, and two bars show how much of the plan is used](docs/claude.png)
 
 Treat the token as a password: whoever has it can spend your plan. Do not put it in a project's files; WhiteCell would raise the alarm. When it expires, make another one the same way.
 

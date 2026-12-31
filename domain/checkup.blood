@@ -263,13 +263,14 @@ pub fn Hunt.was_sent(h: Hunt, i: u64) -> bool {
     false
 }
 
-/// Takes from an earlier check-up what an AI thought of the findings that are still the same. Answers those notes.
+/// Takes from an earlier check-up what an AI thought of the findings that are still the same and as urgent: once a key
+/// is out of git, "it is shared with git" is no longer true. Answers those notes.
 pub fn Hunt.inherit(mut h: Hunt, old: Hunt) -> Vec<KeyEvent> {
     let out: Vec<KeyEvent> = []
     for i in 0..h.groups.len() {
         if h.groups[i].judged is .Some(_) { continue }
         for g in old.groups {
-            if g.judged is .None || g.owner != h.groups[i].owner || g.masked != h.groups[i].masked { continue }
+            if g.judged is .None || g.owner != h.groups[i].owner || g.masked != h.groups[i].masked || g.alarm != h.groups[i].alarm { continue }
             if !shares_spot(h, h.groups[i].spots, old, g.spots) { continue }
             if g.judged is .Some(j) {
                 out.push(.Note { by: j.by.clone(), n: i + 1, verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() })
@@ -296,11 +297,13 @@ pub fn same_places(a: [str], b: [str]) -> bool {
 pub fn Hunt.compare(mut h: Hunt, old: Hunt) {
     h.since = old.at
     h.cured = 0
-    for g in old.groups {
+    for k in 0..old.groups.len() {
+        let g = old.groups[k]
         if g.alarm is .Kept { continue }
         let still = false
-        for n in h.groups {
-            if n.alarm is .Kept || n.owner != g.owner || n.masked != g.masked { continue }
+        for i in 0..h.groups.len() {
+            let n = h.groups[i]
+            if n.alarm is .Kept || n.owner != g.owner || h.mark(i) != old.mark(k) { continue }
             for a in n.spots { for b in g.spots { if h.spots[a].path == old.spots[b].path { still = true } } }
         }
         if !still { h.cured += 1 }
