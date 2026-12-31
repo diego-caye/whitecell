@@ -29,11 +29,17 @@ priv fn plan_line(s: State) -> str {
 priv fn rail(s: State, mut v: ui.View<Msg>) {
     let side = v.style(ui.Style { bg: .Some(tray()), pad: ui.Insets { left: 18.0, top: 12.0, right: 14.0, bottom: 14.0 } })
     v.col("rail", ui.Box { w: .Fixed { pt: RAIL }, h: .Fill, gap: 4.0, style: side }) { mut v =>
-        tag(mut v, "brand", "WhiteCell", 16.0, HEAD, ink())
+        v.row("brand", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+            logo(mut v, "logo", 24.0)
+            tag(mut v, "name", "WhiteCell", 16.0, HEAD, ink())
+        }
         v.spacer("air", .Fill, .Fixed { pt: 16.0 })
         tube(s, mut v)
         v.spacer("push", .Fill, .Fill)
-        way_row(mut v, "findings", if s.choosing { "Check-up" } else { "Findings" }, "", s.screen is .Findings, true, .Go(.Findings))
+        let here = s.screen is .Findings
+        way_row(mut v, "new", "New check-up", "", here && s.choosing, !s.busy(), .Again)
+        if !s.choosing { way_row(mut v, "findings", "Findings", "", here, true, .Go(.Findings)) }
+        else if s.pasts.len() > 0 && s.pasts[0].done { way_row(mut v, "findings", "Findings", "", false, !s.busy(), .See { path: s.pasts[0].path.clone() }) }
         way_row(mut v, "claude", "Claude", plan_line(s), s.screen is .Claude || s.screen is .Send, true, .Go(.Claude))
         way_row(mut v, "connect", "Connect another AI", "", s.screen is .Connect, true, .Go(.Connect))
     }
@@ -57,7 +63,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         rail(s, mut v)
         v.col("main", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: 32.0, top: TOP, right: 28.0, bottom: 20.0 } }) { mut v =>
             if s.notice != "" {
-                say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, blood())
+                say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, if s.notice_ok { well() } else { blood() })
                 v.describe_live_polite()
             }
             match s.screen {

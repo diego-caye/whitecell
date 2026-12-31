@@ -44,6 +44,28 @@ pub fn tag(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, color: u
     v.text(key, text, st)
 }
 
+/// A place of the logo, which is drawn on 256 by 256, inside `b`.
+priv fn spot(b: ui.Rect, x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(b.x + x * b.w / 256.0, b.y + y * b.h / 256.0) }
+
+/// The logo, as in `docs/logo.svg`: a white cell in the blood. Its nucleus, of three lobes, is the head of a key.
+pub fn logo(mut v: ui.View<Msg>, key: str, side: f32) {
+    v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
+        let k = side / 256.0
+        let b = c.bounds
+        let whole: f32 = 6.2832
+        let red = blood()
+        // A line as wide as its radius fills the circle.
+        c.arc(spot(b, 128.0, 128.0), 62.0 * k, 0.0, whole, ui.canvas.StrokeStyle { width: 124.0 * k, ink: red })
+        c.arc(spot(b, 127.0, 129.0), 52.0 * k, 0.0, whole, ui.canvas.StrokeStyle { width: 104.0 * k, ink: paper() })
+        for (x, y) in [(92.7f32, 85.0f32), (100.3f32, 136.1f32), (141.7f32, 101.4f32)] { c.arc(spot(b, x, y), 16.0 * k, 0.0, whole, ui.canvas.StrokeStyle { width: 19.0 * k, ink: red }) }
+        let bar = ui.canvas.StrokeStyle { width: 21.0 * k, ink: red }
+        c.line(spot(b, 112.0, 108.0), spot(b, 178.9, 187.7), bar)
+        c.line(spot(b, 156.0, 160.5), spot(b, 178.0, 142.0), bar)
+        c.line(spot(b, 173.4, 181.2), spot(b, 190.0, 167.2), bar)
+    }
+    v.decorative()
+}
+
 pub fn title(mut v: ui.View<Msg>, text: str) {
     say(mut v, "title", text, 27.0, HEAD, ink())
     v.describe_heading()

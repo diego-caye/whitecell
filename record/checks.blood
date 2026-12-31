@@ -62,6 +62,7 @@ pub fn Hunt.events(h: Hunt) -> str {
         if h.groups[i].judged is .Some(j) { all.push(.Note { by: j.by.clone(), n: i + 1, verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() }) }
     }
     if h.summary != "" { all.push(.Sum { by: "", text: h.summary.clone() }) }
+    if h.since > 0 { all.push(.Since { at: h.since, cured: h.cured }) }
     let out = ""
     for e in all {
         out.push(std.json.encode(e))
@@ -95,6 +96,31 @@ pub fn add_note(path: str, n: u64, j: Judged) needs { std.sys.Fs } fails { std.s
     add_events(path, [.Note { by: j.by.clone(), n, verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() }])?
 }
 
+/// Learns from the check-ups kept before, other than `mine`: what an AI already said about the same findings, and
+/// how many are gone since the last one of the same places. Answers what it learned.
+pub fn Hunt.recall(mut h: Hunt, mine: str) -> Vec<whitecell.host.KeyEvent> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<whitecell.host.KeyEvent> = []
+    for path in list_checks() {
+        if path == mine { continue }
+        let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+        // Only the ones with something to tell are read whole.
+        let noted = text.contains("{\"Note\"") && h.unjudged().len() > 0
+        let same = false
+        if h.since == 0 && whitecell.host.decode<whitecell.host.KeyEvent>(text[..text.find("\n") ?? 0]) is .Some(first) {
+            if first is .Began { roots, .. } { same = same_places(roots, h.targets) }
+        }
+        if !noted && !same { continue }
+        let old = from_events(text)
+        if !old.done { continue }
+        for e in h.inherit(old) { out.push(e.clone()) }
+        if same {
+            h.compare(old)
+            out.push(.Since { at: h.since, cured: h.cured })
+        }
+    }
+    out
+}
+
 /// Does a whole check-up here and now, and keeps it in `path`.
 pub fn run_check(who: str, roots: Vec<str>, path: str) -> Option<Hunt> needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     let ok = try {
@@ -104,7 +130,10 @@ pub fn run_check(who: str, roots: Vec<str>, path: str) -> Option<Hunt> needs { w
     } catch { std.sys.IoError { .. } => false }
     forget_old()
     if !ok { return .None }
-    let h = load_check(path)
-    if h is .Some(done) && !done.finished { return .None }
-    h
+    if load_check(path) is .Some(h) && h.finished {
+        let notes = h.recall(path)
+        if notes.len() > 0 { let _ = try add_events(path, notes) }
+        return .Some(h)
+    }
+    .None
 }

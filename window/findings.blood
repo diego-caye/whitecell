@@ -34,9 +34,9 @@ priv fn past_row(s: State, i: u64, mut v: ui.View<Msg>) {
         v.describe_click_label("Open this check-up")
         v.col("w", ui.Box { gap: 2.0 }) { mut v =>
             say(mut v, "p", where, 13.0, ui.FACE_SEMIBOLD, ink())
-            say(mut v, "b", if p.who == YOU { "By you, ${p.when}" } else { "By ${p.who}, ${p.when}" }, 12.0, ui.FACE_REGULAR, soft())
+            say(mut v, "b", "${if p.who == YOU { "By you" } else { "By ${p.who}" }}, ${p.when}${if p.asked { ". Claude gave its opinion" } else { "" }}", 12.0, ui.FACE_REGULAR, soft())
         }
-        tag(mut v, "n", if p.alive { "Checking now" } else if !p.done { "Not finished" } else if p.found == 0 { "Nothing to cure" } else { "${whitecell.record.counted(p.found, "thing", "things")} to cure" }, 13.0, ui.FACE_REGULAR, if p.alive { blood() } else { soft() })
+        tag(mut v, "n", if p.alive { "Checking now" } else if !p.done { "Not finished" } else { p.brief.clone() }, 13.0, if p.alive { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }, if p.alive { ink() } else { soft() })
     }
 }
 
@@ -52,8 +52,12 @@ priv fn choosing(s: State, mut v: ui.View<Msg>) {
         if s.task is .Folder { say(mut v, "wait", "Choose it in the Windows dialog that just opened.", 13.0, ui.FACE_REGULAR, soft()) }
         if s.pasts.len() > 0 {
             v.col("pasts", ui.Box { gap: 2.0, pad: ui.Insets { top: 18.0 } }) { mut v =>
-                v.row("h", ui.Box { pad: ui.Insets { left: 12.0, bottom: 4.0 } }) { mut v => say(mut v, "t", "Earlier check-ups", 16.0, HEAD, ink()) }
-                for i in 0..s.pasts.len() { if i < 6 { past_row(s, i, mut v) } }
+                let rows = s.listed()
+                v.row("h", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, bottom: 4.0 } }) { mut v =>
+                    say(mut v, "t", "Earlier check-ups", 16.0, HEAD, ink())
+                    if s.all_pasts || rows.len() < s.pasts.len() { push(mut v, "all", if s.all_pasts { "Only the last of each folder" } else { "Show all ${s.pasts.len()}" }, .Quiet, true, .AllPasts) }
+                }
+                for i in rows { past_row(s, i, mut v) }
             }
         }
     }
@@ -66,12 +70,13 @@ priv fn headline(s: State) -> str {
         return "Reading ${whitecell.record.thousands(h.read)} of ${whitecell.record.thousands(h.files)} files"
     }
     let out = h.count(.Published)
-    if out > 0 { return "${whitecell.record.counted(out, "finding was", "findings were")} sent with git" }
+    if out > 0 { return "${whitecell.record.counted(out, "key is", "keys are")} shared with git" }
     let loose = h.count(.Loose)
     if loose > 0 { return "${whitecell.record.counted(loose, "key was", "keys were")} left behind" }
     let weak = h.count(.Weak)
     if weak > 0 { return "${whitecell.record.counted(weak, "weak spot", "weak spots")} in your code" }
-    if h.groups.len() == 0 { return "Nothing found" }
+    if h.read == 0 { return "There was nothing to read here" }
+    if h.groups.len() == 0 { return "All clean" }
     if h.count(.Doubtful) > 0 { return "Only things to check" }
     "Every key is in its place"
 }
@@ -94,18 +99,33 @@ priv fn spot_row(s: State, at: u64, mut v: ui.View<Msg>) {
     let spot = s.hunt.spots[at].clone()
     v.row_ix(at, ui.Box { gap: 12.0, align: .Center }) { mut v =>
         v.col("d", ui.Box { gap: 5.0 }) { mut v =>
-            let git = if spot.tracked && spot.remote != "" { ". Sent to ${whitecell.record.short(spot.remote, 50)}" } else if spot.tracked { ". Kept in git, with no server" } else { "" }
-            say(mut v, "p", "${whitecell.record.short(spot.path, 84)}, line ${whitecell.record.thousands(spot.line)}$git", 12.5, ui.FACE_REGULAR, soft())
+            let to = whitecell.record.short(spot.remote.replace("https://", ""), 50)
+            let git = if !spot.tracked { "" } else if spot.remote == "" { ". Git keeps it, with no server" } else if spot.sent { ". Git keeps it in a project sent to $to" } else { ". Not sent yet: git will send it to $to" }
+            let where: str = whitecell.record.short(s.hunt.seen_from(spot.path), 84)
+            say(mut v, "p", "$where, line ${whitecell.record.thousands(spot.line)}$git", 12.5, ui.FACE_REGULAR, soft())
             if spot.context != "" { code(mut v, "c", whitecell.record.short(spot.context, 96)) }
         }
         push(mut v, "show", "Show file", .Quiet, true, .Reveal(at))
     }
 }
 
+/// What to do, numbered when it takes more than one thing.
+priv fn steps(s: State, i: u64, mut v: ui.View<Msg>) {
+    let all = s.hunt.steps(i)
+    v.col("steps", ui.Box { gap: 7.0 }) { mut v =>
+        for k in 0..all.len() {
+            v.row_ix(k, ui.Box { gap: 10.0 }) { mut v =>
+                if all.len() > 1 { v.row("n", ui.Box { w: .Fixed { pt: 14.0 } }) { mut v => tag(mut v, "t", "${k + 1}", 14.0, HEAD, ink()) } }
+                say(mut v, "t", all[k], 13.5, ui.FACE_REGULAR, ink())
+            }
+        }
+    }
+}
+
 priv fn finding_row(s: State, i: u64, mut v: ui.View<Msg>) {
     let g = s.hunt.groups[i]
     let tip = whitecell.engine.advice(g.owner)
-    let open = s.open == Option<u64>.Some(i)
+    let open = s.open.contains(i)
     let st = v.style(ui.Style { opacity: if g.is_example() && !open { 0.55 } else { 1.0 }, radius: 10.0, bg: .Some(if open { wash() } else { ui.Color.clear() }) })
     v.col_ix(i, ui.Box { style: st }) { mut v =>
         let head = v.style(ui.Style { radius: 10.0, pad: ui.Insets.xy(12.0, 10.0), hover_bg: .Some(wash()) })
@@ -118,16 +138,18 @@ priv fn finding_row(s: State, i: u64, mut v: ui.View<Msg>) {
                     tag(mut v, "what", tip.name, 14.0, ui.FACE_SEMIBOLD, ink())
                     if g.masked != "" { tag(mut v, "key", g.masked, 12.0, ui.FACE_MONO, soft()) }
                 }
-                let first = whitecell.record.short(whitecell.record.tail_of(s.hunt.spots[g.spots[0]].path, 2), 60)
+                let first = whitecell.record.short(s.hunt.seen_from(s.hunt.spots[g.spots[0]].path), 72)
                 say(mut v, "where", if g.spots.len() == 1 { first } else { "$first and ${whitecell.record.counted(g.spots.len() - 1, "more place", "more places")}" }, 12.5, ui.FACE_REGULAR, soft())
                 if g.judged is .Some(j) { say(mut v, "says", "${j.by}: ${whitecell.record.verdict_words(j)} ${j.reason}", 12.5, ui.FACE_REGULAR, ink()) }
+                else if s.left_out.contains(i) && s.hunt.summary != "" { say(mut v, "says", "Not sent to Claude.", 12.5, ui.FACE_REGULAR, soft()) }
             }
             v.system_symbol("way", if open { "chevron.up" } else { "chevron.down" }, 18.0, 11.0, 0u8, .Color { color: soft() })
         }
         if open {
             v.col("more", ui.Box { gap: 12.0, pad: ui.Insets { left: 50.0, top: 2.0, right: 12.0, bottom: 16.0 } }) { mut v =>
-                say(mut v, "fix", tip.fix, 13.5, ui.FACE_REGULAR, ink())
-                if tip.page != "" { push(mut v, "page", if whitecell.engine.is_risk(g.owner) { "Read more about it" } else { "Open the page to change it" }, .Plain, true, .OpenPage { page: tip.page.clone() }) }
+                steps(s, i, mut v)
+                let page = s.hunt.page(i)
+                if page != "" { push(mut v, "page", if whitecell.engine.is_risk(g.owner) { "Read more about it" } else { "Open the page to change it" }, .Plain, true, .OpenPage { page }) }
                 for k in 0..g.spots.len() {
                     if k >= SPOTS_SHOWN {
                         say(mut v, "rest", "And ${g.spots.len() - k} more places. The saved report lists them all.", 12.5, ui.FACE_REGULAR, soft())
@@ -156,29 +178,41 @@ priv fn section(s: State, a: whitecell.engine.Alarm, rows: Vec<u64>, mut v: ui.V
 }
 
 priv fn results(s: State, mut v: ui.View<Msg>) {
-    let mine = s.hunt.who == YOU
+    let by = if s.hunt.who == YOU { "" } else { "Checked by ${s.hunt.who}. " }
+    let when = if s.when == "" { "" } else { " Checked on ${s.when}." }
     v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         v.col("t", ui.Box { gap: 4.0 }) { mut v =>
             title(mut v, headline(s))
-            say(mut v, "tally", if mine { tally(s) } else { "Checked by ${s.hunt.who}. ${tally(s)}" }, 13.0, ui.FACE_REGULAR, soft())
+            say(mut v, "tally", "$by${tally(s)}$when", 13.0, ui.FACE_REGULAR, soft())
+            if s.hunt.done && s.hunt.cured > 0 { say(mut v, "cured", "${whitecell.record.counted(s.hunt.cured, "finding", "findings")} cured since the check-up before this one.", 13.0, ui.FACE_SEMIBOLD, well()) }
         }
         if s.task is .Hunt { push(mut v, "stop", "Stop", .Plain, true, .Stop) }
         if s.hunt.done {
-            push(mut v, "again", "New check-up", .Quiet, !s.busy(), .Again)
+            push(mut v, "again", "Check again", if s.hunt.unjudged().len() > 0 { .Quiet } else { .Plain }, !s.busy(), .Repeat)
             if s.hunt.groups.len() > 0 { push(mut v, "save", "Save report", .Plain, !s.busy(), .Save) }
             if s.task is .Ask { push(mut v, "stop", "Cancel question", .Plain, true, .Stop) }
             else if s.hunt.unjudged().len() > 0 { push(mut v, "ask", "Ask Claude", .Main, !s.busy(), .Go(.Send)) }
         }
     }
-    if s.task is .Ask { say(mut v, "wait", "Claude is reading them. The answer can take a couple of minutes.", 13.0, ui.FACE_REGULAR, blood()) }
-    v.scroll("rows", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+    if s.task is .Ask { say(mut v, "wait", "Claude is reading them. The answer can take a couple of minutes.", 13.0, ui.FACE_SEMIBOLD, ink()) }
+    // Another key for each filter, so its list begins at the top.
+    v.scroll(if s.only is .Some(a) { "rows, ${whitecell.record.alarm_name(a)}" } else { "rows" }, ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
         if s.hunt.summary != "" {
             let quote = v.style(ui.Style { bg: .Some(tray()), radius: 14.0, pad: ui.Insets.xy(16.0, 13.0) })
             v.col("sum", ui.Box { gap: 3.0, style: quote }) { mut v =>
                 say(mut v, "w", "In short", 14.0, HEAD, ink())
                 say(mut v, "t", s.hunt.summary, 13.5, ui.FACE_REGULAR, ink())
+                let missing: u64 = 0
+                for g in s.hunt.groups { if g.judged is .None { missing += 1 } }
+                if missing > 0 { say(mut v, "m", "${whitecell.record.counted(missing, "finding was", "findings were")} left out of this answer.", 12.5, ui.FACE_REGULAR, soft()) }
             }
             v.spacer("gap", .Fill, .Fixed { pt: 12.0 })
+        }
+        if s.only is .Some(a) {
+            v.row("only", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, bottom: 6.0 } }) { mut v =>
+                say(mut v, "t", "Showing ${whitecell.record.counted(s.hunt.count(a), "finding", "findings")} of ${whitecell.record.thousands(s.hunt.groups.len())}.", 13.0, ui.FACE_REGULAR, soft())
+                push(mut v, "all", "Show all", .Plain, true, .Only(a))
+            }
         }
         let drawn: u64 = 0
         for a in whitecell.record.BY_ALARM {
@@ -189,7 +223,7 @@ priv fn results(s: State, mut v: ui.View<Msg>) {
             if rows.len() > 0 { section(s, a, rows, mut v) }
         }
         if drawn >= MAX_ROWS { say(mut v, "cut", "These are the $MAX_ROWS most urgent. Press a layer of the tube to see only that kind, or save the report to see them all.", 13.0, ui.FACE_REGULAR, soft()) }
-        if s.hunt.done && s.hunt.groups.len() == 0 { say(mut v, "clean", "No keys left around and no risky lines. Check again after changing something.", 14.0, ui.FACE_REGULAR, soft()) }
+        if s.hunt.done && s.hunt.groups.len() == 0 { say(mut v, "clean", if s.hunt.read == 0 { "Is this the right folder? WhiteCell reads code, settings, notes and logs, not pictures or programs." } else { "No keys left around and no risky lines. Check again after changing something." }, 14.0, ui.FACE_REGULAR, soft()) }
     }
 }
 

@@ -114,12 +114,14 @@ priv fn begin_hunt(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
     if missing != "" { s.notice = "There is nothing at $missing"; return }
     if s.hunt.targets.len() == 0 { s.notice = "Choose first what to check."; return }
     s.crashes = 0
+    s.when = ""
+    s.screen = .Findings
     s.hunt = whitecell.record.Hunt { targets: s.hunt.targets.clone(), who: YOU, at: std.time.wall_ns() / 1000000000 }
     s.began = std.sys.Clock.now()
     s.check = ""
     s.choosing = false
     s.only = .None
-    s.open = .None
+    s.open = Set.new()
     s.left_out = Set.new()
     start_hunt(mut s, 0)
 }
@@ -144,8 +146,9 @@ priv fn end_hunt(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env,
     s.hunt.settle()
     s.hunt.who = YOU
     s.hunt.took_ms = (std.sys.Clock.now() - s.began) / 1000000
-    s.open = .None
+    s.open = Set.new()
     let path = whitecell.record.new_check()
+    let _ = s.hunt.recall(path)
     if (try whitecell.record.save_check(s.hunt, path)).ok() is .Some(_) {
         s.check_size = size_of(path)
         s.check = path
@@ -162,16 +165,17 @@ priv fn size_of(path: str) -> u64 needs { std.sys.Fs } {
 priv fn alive(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)).ok() is .Some(_) }
 
 /// Shows a check-up that was kept.
-priv fn show_check(mut s: State, path: str) needs { std.sys.Fs } {
+priv fn show_check(mut s: State, path: str) needs { std.sys.Fs, std.sys.Clock } {
     if whitecell.record.load_check(path) is .Some(h) {
         let same = s.check == path
+        s.when = whitecell.record.moment(h.at)
         s.hunt = h
         s.check = path.clone()
         s.check_size = size_of(path)
         s.choosing = false
         if !same {
             s.only = .None
-            s.open = .None
+            s.open = Set.new()
             s.left_out = Set.new()
         }
     } else { s.notice = "That check-up cannot be read any more." }
@@ -185,13 +189,15 @@ pub fn look_around(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.En
         let kept = false
         for p in s.pasts {
             if p.path == path && p.size == size && (p.done || !p.alive) {
-                seen.push(Past { path: path.clone(), size, who: p.who.clone(), when: p.when.clone(), roots: p.roots.clone(), found: p.found, done: p.done, alive: p.alive })
+                seen.push(Past { path: path.clone(), size, who: p.who.clone(), when: p.when.clone(), roots: p.roots.clone(), brief: p.brief.clone(), asked: p.asked, done: p.done, alive: p.alive })
                 kept = true
             }
         }
         if kept { continue }
         if whitecell.record.load_check(path) is .Some(h) {
-            seen.push(Past { path: path.clone(), size, who: h.who.clone(), when: whitecell.record.moment(h.at), roots: h.targets.clone(), found: h.to_cure(), done: h.done, alive: !h.done && alive(h.pid) })
+            let asked = false
+            for g in h.groups { if g.judged is .Some(_) { asked = true } }
+            seen.push(Past { path: path.clone(), size, who: h.who.clone(), when: whitecell.record.moment(h.at), roots: h.targets.clone(), brief: h.brief(), asked, done: h.done, alive: !h.done && alive(h.pid) })
         }
     }
     let first = s.pasts.len() == 0
@@ -219,6 +225,7 @@ priv fn keep_choice(s: State) needs { std.sys.Fs, std.sys.Env } {
 priv fn load_choice(mut s: State) needs { std.sys.Fs, std.sys.Env } {
     let text = (try std.sys.Fs.read_text(choice_file())).ok() ?? ""
     if whitecell.host.decode<Choice>(text) is .Some(c) && (c.way == "api" || c.way == "code") { s.choice = c }
+    s.way = s.choice.way.clone()
 }
 
 priv fn look_for_key(mut s: State) needs { std.sys.Fs, std.sys.Env } {
@@ -231,7 +238,8 @@ priv fn look_for_key(mut s: State) needs { std.sys.Fs, std.sys.Env } {
 priv struct Typed { key: str, password: str }
 
 priv fn ask_script(mut s: State, task: Task, job: str, more: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
-    let args: Vec<str> = ["claude.ps1", "-Do", job.clone(), "-Way", s.choice.way.clone(), "-Model", s.choice.model()]
+    let own = s.choice.way == "code" && !(task is .SaveKey)
+    let args: Vec<str> = ["claude.ps1", "-Do", job.clone(), "-Way", if own { "code" } else { "api" }, "-Model", if own { s.choice.plan_model.clone() } else { s.choice.key_model.clone() }]
     for m in more { args.push(m.clone()) }
     let typed = "${std.json.encode(Typed { key: s.key.value.clone(), password: s.password.value.clone() })}\n"
     s.told = ""
@@ -259,13 +267,15 @@ priv fn take_verdicts(mut s: State, r: Reply) needs { std.sys.Fs } {
 }
 
 priv fn take_reply(mut s: State, task: Task, r: Reply) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    s.told = whitecell.engine.tidy(r.text, 500)
+    // What Claude Code is like matters only to those who use it.
+    s.told = if task is .Look && s.way == "api" { "" } else { whitecell.engine.tidy(r.text, 500) }
     s.told_ok = r.ok
     s.has_key = r.has_key
     if r.code != "" {
         s.code = r.code.clone()
         s.sign = r.sign.clone()
     }
+    if task is .SaveKey && r.ok { s.choice.way = "api" }
     // Looking for Claude Code can end after the user went on to the API key: its models are others.
     if (task is .Test || task is .SaveKey) && s.choice.way == "api" && r.models.len() > 0 {
         s.models = r.models.clone()
@@ -374,6 +384,7 @@ priv fn save(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std
     } catch { std.sys.IoError { .. } => false }
     if ok {
         s.notice = "Report saved in $path"
+        s.notice_ok = true
         reveal(path)
     } else { s.notice = "The report could not be saved in $dir" }
 }
@@ -404,12 +415,14 @@ priv fn go(mut s: State, to: Screen) needs { std.sys.Fs, std.sys.Process, std.sy
     s.told = ""
     s.copied = ""
     s.wipe()
+    s.way = s.choice.way.clone()
     look_for_key(mut s)
     if to is .Claude || to is .Send { if s.code == "" && s.task is .Idle { ask_script(mut s, .Look, "look", []) } }
 }
 
 priv fn save_key(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     s.told_ok = false
+    if s.password.value.len() < 10 { s.told = "The password needs 10 characters or more."; return }
     if s.password.value != s.again.value { s.told = "The two passwords are not the same."; return }
     ask_script(mut s, .SaveKey, "save", [])
 }
@@ -417,7 +430,10 @@ priv fn save_key(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env 
 /// Applies one action of the user or the clock.
 pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
     let quiet = msg is .Tick || msg is .Look
-    if !quiet { s.notice = "" }
+    if !quiet {
+        s.notice = ""
+        s.notice_ok = false
+    }
     if !quiet && !(msg is .Forget) { s.forgetting = false }
     let before = s.serial
     match move msg {
@@ -437,7 +453,10 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             s.hunt = whitecell.record.Hunt { targets: s.hunt.targets.clone() }
             s.check = ""
             s.choosing = true
+            s.screen = .Findings
         }
+        .Repeat => if !s.busy() { begin_hunt(mut s) }
+        .AllPasts => s.all_pasts = !s.all_pasts
         .Stop => if s.busy() {
             end_job(s.pid)
             let task = s.task
@@ -449,7 +468,7 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             } else if task is .SignIn || task is .Test || task is .SaveKey {
                 s.told = "Cancelled."
                 s.told_ok = true
-            } else { s.notice = "Cancelled." }
+            } else if task is .Ask { s.notice = "Cancelled. Claude may already have received the text." }
         }
         .Tick => {
             if tick(mut s) { cmds.after(std.time.millis(PACE_MS), .Tick) }
@@ -458,15 +477,20 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
         .Look => {
             s.now = std.time.wall_ns() / 1000000000
             look_around(mut s)
+            if s.eager {
+                s.eager = false
+                begin_hunt(mut s)
+            }
         }
         .Only(a) => s.only = if s.only == Option<whitecell.engine.Alarm>.Some(a) { .None } else { .Some(a) }
-        .Open(i) => s.open = if s.open == Option<u64>.Some(i) { .None } else { .Some(i) }
+        .Open(i) => if s.open.contains(i) { let _ = s.open.remove(i) } else { let _ = s.open.insert(i) }
         .Reveal(i) => if i < s.hunt.spots.len() { reveal(s.hunt.spots[i].path) }
         .OpenPage { page } => open_page(page)
         .Save => save(mut s)
         .Go(to) => go(mut s, to)
         .Way { way } => if !s.busy() {
-            s.choice.way = way
+            if way == "code" || s.has_key { s.choice.way = way.clone() }
+            s.way = way
             s.told = ""
             s.models = []
             s.wipe()
@@ -483,6 +507,10 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             if s.forgetting {
                 let _ = try std.sys.Fs.remove(whitecell.host.key_file())
                 look_for_key(mut s)
+                if !s.has_key {
+                    s.choice.way = "code"
+                    keep_choice(s)
+                }
                 s.told_ok = !s.has_key
                 s.told = if s.has_key { "The key could not be deleted." } else { "Key deleted from this computer. To stop it for good, delete it on Anthropic's page too." }
             } else { s.forgetting = true }
@@ -531,11 +559,13 @@ pub fn open(chosen: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.P
     sweep()
     let s = State {}
     for path in chosen { s.hunt.add(path) }
+    s.eager = s.hunt.targets.len() > 0
     s.commands = whitecell.host.join(whitecell.host.join(whitecell.host.home(), "bin"), "whitecell.exe")
     s.user = std.sys.Env.var("USERNAME") ?? ""
     s.now = std.time.wall_ns() / 1000000000
     load_choice(mut s)
     look_for_key(mut s)
+    if s.choice.way == "api" && !s.has_key { s.choice.way = "code" }
     look_around(mut s)
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()

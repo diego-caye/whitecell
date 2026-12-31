@@ -45,7 +45,7 @@ test "what was left out is not sent" {
     for i in 0..3u64 {
         s.hunt.keep(whitecell.host.Spot {
             id: i, owner: .Github, masked: "ghp_…QtB1", path: "C:\\a\\$i.txt", line: 1, context: "[KEY]"
-            place: .Project, alarm: .Loose, tracked: false, remote: ""
+            place: .Project, alarm: .Loose, tracked: false, remote: "", sent: false
         })
     }
     s.hunt.settle()

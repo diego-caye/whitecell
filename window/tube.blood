@@ -31,6 +31,9 @@ pub fn tube(s: State, mut v: ui.View<Msg>) {
     let counts: [u64; 5] = [0; 5]
     for i in 0..5u64 { counts[i] = s.hunt.count(LAYERS[i]) }
     let settled = s.hunt.done && !s.choosing
+    // With nothing to cure and nothing kept, what is left is clear plasma.
+    let healthy = settled && s.hunt.read > 0 && s.hunt.groups.len() == 0
+    let plasma = v.spring("plasma", if healthy { TALL - 24.0 } else { 0.0 }, motion.DRIFT)
     let share: f32 = if s.task is .Hunt || !s.hunt.done && !s.choosing {
         if s.hunt.ready && s.hunt.files > 0 { s.hunt.read.to_f32() / s.hunt.files.to_f32() } else { 0.04 }
     } else { 0.0 }
@@ -50,6 +53,7 @@ pub fn tube(s: State, mut v: ui.View<Msg>) {
                 let sample = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 0.0, tr: 0.0, br: inside, bl: inside }), clip_children: true })
                 v.col("inside", ui.Box { h: .Fill, justify: .End, style: sample }) { mut v =>
                     for i in 0..5u64 { if now[i] > 0.3 { layer(mut v, i, now[i], tone(LAYERS[i])) } }
+                    if plasma > 0.3 { layer(mut v, 8, plasma, tone(.Kept)) }
                     if level > 0.3 { layer(mut v, 9, level, blood()) }
                 }
                 let shine = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(paper(), 0.34)), radius: 2.5 })
@@ -60,6 +64,9 @@ pub fn tube(s: State, mut v: ui.View<Msg>) {
         v.col("names", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { bottom: 4.0 } }) { mut v =>
             if s.choosing {
                 v.row("hint", ui.Box { pad: ui.Insets { left: 14.0, bottom: 8.0 } }) { mut v => say(mut v, "t", "It fills while your files are read. Then it settles in layers, the most urgent at the bottom.", 12.5, ui.FACE_REGULAR, soft()) }
+            }
+            if healthy {
+                v.row("clean", ui.Box { h: .Fixed { pt: TALL - 24.0 }, align: .Center, pad: ui.Insets { left: 14.0 } }) { mut v => say(mut v, "t", "Healthy sample: only clear plasma.", 13.0, ui.FACE_REGULAR, soft()) }
             }
             if settled {
                 for i in 0..5u64 {

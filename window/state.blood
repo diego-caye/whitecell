@@ -54,7 +54,9 @@ pub struct Past {
     /// When, as people read it.
     pub when: str
     pub roots: Vec<str>
-    pub found: u64
+    /// What was found, in a few words, and whether an AI gave its opinion.
+    pub brief: str
+    pub asked: bool
     pub done: bool
     pub alive: bool
 }
@@ -66,7 +68,10 @@ pub enum Msg {
     AddTyped
     Drop(u64)
     Start
+    /// To choose other places, and to check the same ones once more.
     Again
+    Repeat
+    AllPasts
     Stop
     Tick
     Look
@@ -97,11 +102,19 @@ pub struct State {
     /// Whether what to check is being chosen, instead of looking at results.
     pub choosing: bool = true
     pub typed: str = ""
+    /// Something to tell, and whether it is good news.
     pub notice: str = ""
+    pub notice_ok: bool = false
+    /// When the check-up on show was done, if it is an earlier one.
+    pub when: str = ""
+    /// Whether to start as soon as the window is open, because the places came with the program.
+    pub eager: bool = false
     pub only: Option<whitecell.engine.Alarm> = .None
-    pub open: Option<u64> = .None
+    /// Findings whose details are shown. Opening one does not close the others, so nothing moves away.
+    pub open: Set<u64> = Set.new()
     pub screen: Screen = .Findings
     pub pasts: Vec<Past> = []
+    pub all_pasts: bool = false
 
     pub task: Task = .Idle
     pub pid: u64 = 0
@@ -115,6 +128,8 @@ pub struct State {
     pub crashes: u64 = 0
 
     pub choice: Choice = first_choice()
+    /// The way of asking Claude being looked at. It is only chosen once it can be used.
+    pub way: str = "code"
     /// Whether Claude Code is `ready`, `signed out` or `missing`, `""` before looking, and how it signs in.
     pub code: str = ""
     pub sign: str = ""
@@ -141,6 +156,17 @@ pub struct State {
 /// Whether something is being done that the user has to wait for or cancel. Looking for Claude Code is not:
 /// anything else can start meanwhile and takes its place.
 pub fn State.busy(s: State) -> bool { !(s.task is .Idle || s.task is .Look) }
+
+/// The check-ups to list: only the last one of the same places, unless all were asked for.
+pub fn State.listed(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..s.pasts.len() {
+        let newer = false
+        for k in out { if whitecell.record.same_places(s.pasts[i].roots, s.pasts[k].roots) { newer = true } }
+        if s.all_pasts || !newer { out.push(i) }
+    }
+    out
+}
 
 /// Splits what the job wrote into whole lines and keeps the rest for later.
 pub fn State.lines(mut s: State, fresh: str) -> Vec<str> {

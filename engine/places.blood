@@ -22,10 +22,10 @@ pub fn place_name(p: Place) -> str {
     }
 }
 
-priv const STORES: [str; 16] = [
+priv const STORES: [str; 17] = [
     "\\.claude\\.credentials.json", "\\.aws\\credentials", "\\.docker\\config.json", "\\.kube\\config", "\\.git-credentials", "\\.npmrc", "\\.pypirc",
     "\\github cli\\hosts.yml", "\\gh\\hosts.yml", "\\.codex\\auth.json", "\\.gemini\\", "\\gcloud\\", "\\.config\\anthropic\\"
-    "\\.claude\\sessions\\", "\\.claude.json", "\\.android\\adbkey",
+    "\\.claude\\sessions\\", "\\.claude.json", "\\.claude\\policy-limits", "\\.android\\adbkey",
 ]
 priv const CHATS: [str; 9] = [
     "\\.claude\\", "\\.codex\\", "\\.cursor\\", "\\.continue\\", "\\.aider", "\\claude\\local-agent-mode-sessions\\", "\\.windsurf\\", "\\copilot-chat\\", "\\chatsessions\\",
@@ -48,7 +48,8 @@ pub fn place_of(path: str) -> Place {
     for t in TRIALS { if p.contains(t) { return .Trial } }
     for t in ["_test.", "_tests.", ".test.", ".spec.", ".example", ".sample", ".template"] { if name.contains(t) { return .Trial } }
     if name.starts_with("test_") { return .Trial }
-    if (p.contains("\\secrets\\") || p.contains("\\.secrets\\")) && one_of(e, ["", "json", "txt", "yml", "yaml"]) { return .Store }
+    // Not for the code that loads them.
+    if (p.contains("\\secrets\\") || p.contains("\\.secrets\\")) && (e == "json" || !(depth_of(name) is .Strict)) { return .Store }
     if is_settings(name) { return .Settings }
     if one_of(e, ["html", "htm", "mhtml"]) { return .Page }
     if p.contains("\\downloads\\") || p.contains("\\desktop\\") || p.contains("\\descargas\\") || p.contains("\\escritorio\\") { return .Downloads }
@@ -69,7 +70,10 @@ pub fn is_settings(name: str) -> bool {
 pub fn depth_of(path: str) -> Depth {
     let name = std.text.lower(leaf(path))
     if one_of(name, ["package.json", "composer.json", "tsconfig.json"]) { return .None }
-    if is_settings(name) || one_of(ext(name), ["yml", "yaml", "txt", "md", "bat", "cmd", "ps1", "sh", "config", "xml"]) { return .Loose }
+    if one_of(name, [".netrc", "_netrc", ".esmtprc", ".msmtprc", ".authinfo"]) { return .Words }
+    // The settings of many programs are a file with a dot in front and nothing else, such as `.bashrc`.
+    if is_settings(name) || (name.starts_with(".") && name.len() > 1 && ext(name).len() == name.len() - 1) { return .Bare }
+    if ext(name) == "" || one_of(ext(name), ["yml", "yaml", "txt", "md", "bat", "cmd", "ps1", "sh", "config", "xml"]) { return .Loose }
     if one_of(ext(name), ["py", "js", "ts", "jsx", "tsx", "mjs", "cjs", "java", "kt", "cs", "go", "rs", "rb", "php", "json", "dart", "swift", "vue", "sql", "ipynb", "blood"]) { return .Strict }
     .None
 }
@@ -105,9 +109,15 @@ pub fn is_browser(names: [str]) -> bool { one_of("Local State", names) && one_of
 
 /// What to read first: 0 for the files made to hold keys, 1 for those that people write and 2 for the rest.
 pub fn turn_of(path: str) -> u64 {
-    let name = leaf(path)
-    if is_settings(name) || std.text.lower(name).ends_with("_history") || name == ".git-credentials" || name == "ConsoleHost_history.txt" { return 0 }
-    if depth_of(path) is .None { 2 } else { 1 }
+    let name = std.text.lower(leaf(path))
+    if name.ends_with("_history") || name == "consolehost_history.txt" { return 0 }
+    match depth_of(path) {
+        .Bare | .Words => 0
+        // Without a surname they are nearly always data.
+        .Loose => if ext(name) == "" { 2 } else { 1 }
+        .Strict => 1
+        .None => 2
+    }
 }
 
 /// Kinds of file that hold no readable text.
@@ -136,11 +146,20 @@ pub fn is_database(name: str) -> bool { one_of(ext(name), ["vscdb", "sqlite", "s
 @derive(Copy, Eq, Ord, Show, std.Json)
 pub enum Alarm { Doubtful, Kept, Weak, Loose, Published }
 
+/// Whether a finding is one of those that fill tests and manuals, where passwords are made up. Keys with a
+/// known shape are told anyway. `kept` is whether git keeps the file: notes of one's own can be in `docs` too.
+pub fn is_made_up(o: Owner, path: str, p: Place, kept: bool) -> bool {
+    if o != Owner.Named && o != Owner.Hashed && o != Owner.Session { return false }
+    if p == Place.Trial { return true }
+    let low = std.text.lower(path).replace("/", "\\")
+    kept && (low.contains("\\docs\\") || low.contains("\\doc\\") || low.contains("\\docs_src\\"))
+}
+
 /// How urgent one finding in one file is. `shared` is whether git sends that file to a server.
 pub fn alarm_of(o: Owner, p: Place, shared: bool) -> Alarm {
     if is_risk(o) { return if is_mild(o) { .Doubtful } else { .Weak } }
     let on_purpose = p == Place.Store || p == Place.Settings
-    if o == Owner.Named || o == Owner.Session { return if !on_purpose { .Doubtful } else if shared { .Published } else { .Kept } }
+    if o == Owner.Named || o == Owner.Hashed || o == Owner.Session { return if !on_purpose { .Doubtful } else if shared { .Published } else { .Kept } }
     // Tests use private keys and addresses made up for them.
     if (o == Owner.PrivateKey || o == Owner.Address) && p == Place.Trial { return .Doubtful }
     // Every visitor of a page gets the Google keys in it, so they are made to be seen.

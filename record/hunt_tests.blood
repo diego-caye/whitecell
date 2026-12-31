@@ -3,7 +3,7 @@ namespace whitecell.record
 priv fn spot(id: u64, path: str, alarm: whitecell.engine.Alarm) -> whitecell.host.Spot {
     whitecell.host.Spot {
         id, owner: .Github, masked: "ghp_…QtB1", path: path.clone(), line: 7, context: "token = [KEY]"
-        place: whitecell.engine.place_of(path), alarm, tracked: alarm is .Published, remote: if alarm is .Published { "https://github.com/ana/web" } else { "" }
+        place: whitecell.engine.place_of(path), alarm, tracked: alarm is .Published, remote: if alarm is .Published { "https://github.com/ana/web" } else { "" }, sent: alarm is .Published
     }
 }
 
@@ -26,7 +26,7 @@ test "the sheet for the AI has neither the key nor who the user is" {
     h.keep(spot(1, "C:\\Users\\ana\\notes.txt", .Loose))
     let text = h.sheet(h.unjudged(), "ana")
     assert text.contains("1. GitHub key") && text.contains("2. GitHub key")
-    assert text.contains("sent with git") && text.contains("[KEY]")
+    assert text.contains("1. GitHub key. Shared with git.") && text.contains("[KEY]")
     assert !text.contains("QtB1") && !text.contains("ghp_") && !text.contains("ana")
 }
 
@@ -101,7 +101,7 @@ test "a kind of risk is one row, below leaked keys, and the report tells how to 
     for i in 1..3u64 {
         h.keep(whitecell.host.Spot {
             id: 5, owner: .NoTls, masked: "", path: "C:\\web\\$i.py", line: i, context: "requests.get(u, verify=False)"
-            place: .Project, alarm: .Weak, tracked: true, remote: "https://github.com/ana/web"
+            place: .Project, alarm: .Weak, tracked: true, remote: "https://github.com/ana/web", sent: true
         })
     }
     h.keep(spot(6, "C:\\a\\x.js", .Published))
@@ -110,4 +110,61 @@ test "a kind of risk is one row, below leaked keys, and the report tells how to 
     let text = h.as_text("today")
     assert text.contains("[Weak spot] 2. Certificate checks turned off\n") && text.contains("Turn the check back on")
     assert h.sheet(h.unjudged(), "ana").contains("verify=False")
+}
+
+test "a check-up kept by an older version still opens with its findings" {
+    let kept = r#"{"Began":{"who":"You","at":1798756268,"pid":40088,"roots":["C:\\a"]}}
+{"Key":{"spot":{"id":0,"owner":"Github","masked":"ghp_…QtB1","path":"C:\\a\\.env","line":3,"context":"token=[KEY]","place":"Settings","alarm":"Published","tracked":true,"remote":"https://github.com/ana/web"}}}
+{"Finish":{"ms":70}}
+"#
+    let h = from_events(kept)
+    assert h.done && h.groups.len() == 1 && h.spots[0].sent
+}
+
+test "paths are shown from the folder that was checked" {
+    let h = Hunt { targets: ["C:\\Users\\ana\\web"] }
+    assert h.seen_from("c:\\users\\ana\\web\\src\\a.js") == "src\\a.js"
+    assert h.seen_from("C:\\Users\\ana\\website\\a.js") == "C:\\Users\\ana\\website\\a.js"
+    h.add("D:\\notas")
+    assert h.seen_from("D:\\notas\\n.txt") == "notas\\n.txt"
+    // The cut falls in the middle of a letter.
+    assert h.seen_from("D:\\nota\u{fa}\\n.txt") == "D:\\nota\u{fa}\\n.txt"
+}
+
+test "the cure depends on whether git already sent the key" {
+    let h = Hunt {}
+    let far = spot(0, "C:\\a\\.env", .Published)
+    let near = spot(1, "C:\\b\\.env", .Published)
+    near.sent = false
+    h.keep(far)
+    h.keep(near)
+    h.keep(spot(2, "C:\\c\\.env", .Kept))
+    h.settle()
+    let sent = h.steps(0)
+    assert sent.len() == 3 && sent[0].contains("git keeps the old versions") && sent[1].contains("git rm --cached \".env\"")
+    assert h.steps(1)[0].contains("not been sent anywhere yet")
+    assert h.steps(2).len() == 1 && h.steps(2)[0].starts_with("It is fine there")
+    assert h.brief() == "2 shared with git"
+}
+
+test "a new check-up keeps the opinions and tells what was cured" {
+    let old = Hunt { at: 100, targets: ["C:\\a"] }
+    old.keep(spot(0, "C:\\a\\.env", .Published))
+    let other = spot(1, "C:\\a\\x.log", .Loose)
+    other.masked = "ghp_…Zz99"
+    old.keep(other)
+    old.settle()
+    assert old.judge(2, Judged { by: "Claude", verdict: "real", hurry: "soon", reason: "It is a log." })
+    let h = Hunt { at: 200, targets: ["c:/A"] }
+    let still = spot(0, "C:\\a\\x.log", .Loose)
+    still.masked = "ghp_…Zz99"
+    h.keep(still)
+    // Out of git, the other key is only where it should be.
+    h.keep(spot(1, "C:\\a\\.env", .Kept))
+    h.settle()
+    assert same_places(old.targets, h.targets) && h.inherit(old).len() == 1 && !(h.groups[0].judged is .None) && h.groups[1].judged is .None
+    h.compare(old)
+    assert h.cured == 1 && h.since == 100
+    let same = from_events("{\"Began\":{\"who\":\"You\",\"at\":200,\"pid\":1,\"roots\":[]}}\n${h.events()}")
+    assert same.cured == 1 && same.since == 100
 }

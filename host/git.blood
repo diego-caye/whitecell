@@ -1,0 +1,103 @@
+/// What git knows about a file, read from its own folder without running git.
+namespace whitecell.host
+
+/// Whether git keeps a file, the server its project goes to, or `""`, and whether that server has had
+/// anything from the project yet.
+pub struct Tracked { pub kept: bool, pub remote: str, pub sent: bool }
+
+/// Where git keeps what it knows of a project: `own` has the list of files and `shared` the settings. They
+/// are two folders in the extra working copies that `git worktree` makes.
+priv struct GitFolder { own: str, shared: str }
+
+priv fn within(dir: str, path: str) -> str {
+    let host = std.path.host_flavor()
+    std.path.normalize_in(host, if std.path.is_abs_in(host, path) { path.clone() } else { join(dir, path) })
+}
+
+priv fn git_folder(root: str) -> Option<GitFolder> needs { std.sys.Fs } {
+    let dot = join(root, ".git")
+    if std.sys.Fs.exists(join(dot, "index")) ?? false { return .Some(GitFolder { own: dot.clone(), shared: dot }) }
+    // In a working copy or a submodule, `.git` is a file that says where the folder is.
+    let text = std.sys.Fs.read_text(dot) ?? ""
+    if !text.starts_with("gitdir:") { return .None }
+    let own = within(root, text[7..].trim())
+    if !(std.sys.Fs.exists(join(own, "index")) ?? false) { return .None }
+    let common = (std.sys.Fs.read_text(join(own, "commondir")) ?? "").trim()
+    let shared = if common == "" { own.clone() } else { within(own, common) }
+    .Some(GitFolder { own, shared })
+}
+
+/// The first `url = ` of a git project's settings, without any password in it.
+pub fn remote_of(config: str) -> str {
+    for raw in config.lines() {
+        let line = raw.trim()
+        if !line.starts_with("url") { continue }
+        let eq = line.find("=") ?? 0
+        if eq == 0 { continue }
+        let url = line[eq + 1..].trim()
+        let at = url.find("@") ?? 0
+        let slashes = url.find("://") ?? 0
+        return if at > 0 && slashes > 0 { "${url[..slashes + 3]}${url[at + 1..]}" } else { url }
+    }
+    ""
+}
+
+/// Whether git's list of kept files names `rel`, written with forward slashes. Each entry has the
+/// length of its name in the two bytes before it.
+pub fn index_has(index: [u8], rel: str) -> bool {
+    let name: [u8] = rel
+    let at: u64 = 12
+    while at < index.len() {
+        let hit = std.bytes.find(index, at, index.len(), name)
+        if hit >= index.len() { return false }
+        let end = hit + name.len()
+        let long = (index[hit - 2].to_u64() % 16) * 256 + index[hit - 1].to_u64()
+        if end < index.len() && index[end] == 0 && (long == name.len() || long == 4095) { return true }
+        at = hit + 1
+    }
+    false
+}
+
+/// What has been learned about the git projects met so far.
+pub struct Projects { priv roots: Map<str, str> = Map.new(), priv lists: Map<str, Vec<u8>> = Map.new(), priv remotes: Map<str, str> = Map.new(), priv sent: Set<str> = Set.new() }
+
+/// The git project a file belongs to, remembering the answer for each folder.
+priv fn repo_root(path: str, mut known: Map<str, str>) -> str needs { std.sys.Fs } {
+    let dir = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    let walked: Vec<str> = []
+    let found = ""
+    while dir != "" {
+        let key = same_path(dir)
+        if known.lookup(key) is .Some(answer) { found = answer; break }
+        walked.push(key)
+        if git_folder(dir) is .Some(_) { found = dir.clone(); break }
+        let up = std.path.parent_in(std.path.host_flavor(), dir) ?? ""
+        if up == dir { break }
+        dir = up
+    }
+    for w in walked { known.insert(w.clone(), found.clone()) }
+    found
+}
+
+/// What git knows about `path`.
+pub fn Projects.ask(mut p: Projects, path: str) -> Tracked needs { std.sys.Fs } {
+    let nothing = Tracked { kept: false, remote: "", sent: false }
+    let root = repo_root(path, mut p.roots)
+    if root == "" { return nothing }
+    let key = same_path(root)
+    if !p.lists.contains(key) {
+        if git_folder(root) is .Some(g) {
+            p.lists.insert(key.clone(), std.sys.Fs.read(join(g.own, "index")) ?? [])
+            p.remotes.insert(key.clone(), remote_of(std.sys.Fs.read_text(join(g.shared, "config")) ?? ""))
+            // Git writes down what the server has the first time it sends or fetches.
+            let loose = std.sys.Fs.exists(join(join(g.shared, "refs"), "remotes")) ?? false
+            if loose || (std.sys.Fs.read_text(join(g.shared, "packed-refs")) ?? "").contains(" refs/remotes/") { p.sent.insert(key.clone()) }
+        }
+    }
+    let from = if root.ends_with("\\") || root.ends_with("/") { root.len() } else { root.len() + 1 }
+    if path.len() <= from { return nothing }
+    let tail: view str = path[from..]
+    let rel = tail.to_owned().replace("\\", "/")
+    let kept = if p.lists.get_view(key) is .Some(list) { index_has(list[..], rel) } else { false }
+    Tracked { kept, remote: p.remotes.lookup(key) ?? "", sent: p.sent.contains(key) }
+}

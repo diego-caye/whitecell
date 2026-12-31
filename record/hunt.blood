@@ -39,6 +39,9 @@ pub struct Hunt {
     pub groups: Vec<Group> = []
     pub index: Map<u64, u64> = Map.new()
     pub summary: str = ""
+    /// When the same places were checked before, or `0`, and how many of the findings of that time are gone.
+    pub since: i64 = 0
+    pub cured: u64 = 0
 }
 
 pub const BY_ALARM: [whitecell.engine.Alarm; 5] = [.Published, .Loose, .Weak, .Doubtful, .Kept]
@@ -48,7 +51,7 @@ priv const ASK_SPOTS: u64 = 4
 
 pub fn alarm_name(a: whitecell.engine.Alarm) -> str {
     match a {
-        .Published => "Sent with git"
+        .Published => "Shared with git"
         .Loose => "Left behind"
         .Weak => "Weak spot"
         .Doubtful => "To check"
@@ -62,19 +65,12 @@ pub fn alarm_label(a: whitecell.engine.Alarm, n: u64) -> str { if a is .Weak && 
 /// Why findings of a kind matter, in one line.
 pub fn alarm_reason(a: whitecell.engine.Alarm) -> str {
     match a {
-        .Published => "Anyone who can see the project online can read these. Change them first."
+        .Published => "Git sends these files to a server, where anyone who can see the project can read them. Cure them first."
         .Loose => "Keys outside the place made for them: logs, chats, notes, old copies."
         .Weak => "Lines of code that could let someone in."
         .Doubtful => "They look like keys or risks, but could be harmless."
-        .Kept => "Where their program keeps them. Nothing to do."
+        .Kept => "Where their program keeps them, and not shared. Nothing to do."
     }
-}
-
-pub fn Hunt.add(mut h: Hunt, path: str) {
-    let clean = path.trim().replace("\"", "")
-    if clean.is_empty() { return }
-    for t in h.targets { if whitecell.host.same_path(t) == whitecell.host.same_path(clean) { return } }
-    h.targets.push(clean)
 }
 
 pub fn Hunt.count(h: Hunt, a: whitecell.engine.Alarm) -> u64 {
@@ -128,6 +124,10 @@ pub fn Hunt.take_event(mut h: Hunt, move e: whitecell.host.KeyEvent) {
         }
         .Note { by, n, verdict, hurry, reason } => { let _ = h.judge(n, Judged { by, verdict, hurry, reason }) }
         .Sum { by: _, text } => h.summary = whitecell.engine.tidy(text, 900)
+        .Since { at, cured } => {
+            h.since = at
+            h.cured = cured
+        }
     }
 }
 
@@ -174,6 +174,130 @@ pub fn Hunt.settle(mut h: Hunt) {
     h.done = true
 }
 
+/// Adds a file or folder to check, once.
+pub fn Hunt.add(mut h: Hunt, path: str) {
+    let clean = path.trim().replace("\"", "")
+    if clean.is_empty() { return }
+    for t in h.targets { if whitecell.host.same_path(t) == whitecell.host.same_path(clean) { return } }
+    h.targets.push(clean)
+}
+
+/// What was found, in a few words, such as `3 shared with git, 4 weak spots`.
+pub fn Hunt.brief(h: Hunt) -> str {
+    let out = ""
+    for a in BY_ALARM {
+        let n = h.count(a)
+        if n == 0 || a is .Kept { continue }
+        let words = match a {
+            .Published => "shared with git"
+            .Loose => "left behind"
+            .Weak => if n == 1 { "weak spot" } else { "weak spots" }
+            _ => "to check"
+        }
+        if out != "" { out.push(", ") }
+        out.push("${thousands(n)} $words")
+    }
+    if out == "" { "Nothing to cure" } else { out }
+}
+
+/// A path as seen from the folder that was checked. With several folders, it starts with the name of its own.
+pub fn Hunt.seen_from(h: Hunt, path: str) -> str {
+    for t in h.targets {
+        let root = if t.ends_with("\\") || t.ends_with("/") { t.clone() } else { "$t\\" }
+        if path.len() <= root.len() || !path.is_char_boundary(root.len()) || whitecell.host.same_path(path[..root.len()]) != whitecell.host.same_path(root) { continue }
+        let rest: view str = path[root.len()..]
+        return if h.targets.len() == 1 { rest.to_owned() } else { "${whitecell.engine.leaf(t)}\\$rest" }
+    }
+    path.clone()
+}
+
+/// What to do about finding `i`, step by step.
+pub fn Hunt.steps(h: Hunt, i: u64) -> Vec<str> {
+    let g = h.groups[i]
+    let fix = whitecell.engine.advice(g.owner).fix
+    if whitecell.engine.is_risk(g.owner) { return [fix] }
+    if g.alarm is .Kept { return ["It is fine there while only you use this computer. If you ever share that file, change it."] }
+    if !(g.alarm is .Published) { return if g.alarm is .Loose { [fix, "Then delete the copies below."] } else { [fix] } }
+    for k in g.spots {
+        let s = h.spots[k]
+        if !s.tracked || s.remote == "" { continue }
+        let name = whitecell.engine.leaf(s.path)
+        let out: Vec<str> = []
+        if h.was_sent(i) { out.push("$fix Deleting it from the file is not enough: git keeps the old versions.") }
+        else { out.push("This project has not been sent anywhere yet. Do this before you send it, and nobody will have seen it.") }
+        if s.place is .Settings || s.place is .Store {
+            out.push("Take the file out of git, without deleting it. In its folder, run: git rm --cached \"$name\"")
+            out.push("Add $name to the project's .gitignore, so it does not go in again, and commit.")
+        } else { out.push("Do not write it in $name. Put it in a .env file named in .gitignore, and read it from there.") }
+        return out
+    }
+    [fix]
+}
+
+/// Where to change the key of finding `i`, or to read about the risk. `""` if nobody else can have seen the key.
+pub fn Hunt.page(h: Hunt, i: u64) -> str {
+    let g = h.groups[i]
+    if g.alarm is .Kept { return "" }
+    if g.alarm is .Published && !h.was_sent(i) { return "" }
+    whitecell.engine.advice(g.owner).page
+}
+
+/// Whether git already sent finding `i` somewhere.
+pub fn Hunt.was_sent(h: Hunt, i: u64) -> bool {
+    for k in h.groups[i].spots { if h.spots[k].tracked && h.spots[k].remote != "" && h.spots[k].sent { return true } }
+    false
+}
+
+/// Takes from an earlier check-up what an AI thought of the findings that are still the same. Answers those notes.
+pub fn Hunt.inherit(mut h: Hunt, old: Hunt) -> Vec<whitecell.host.KeyEvent> {
+    let out: Vec<whitecell.host.KeyEvent> = []
+    for i in 0..h.groups.len() {
+        if h.groups[i].judged is .Some(_) { continue }
+        for g in old.groups {
+            if g.judged is .None || g.owner != h.groups[i].owner || g.masked != h.groups[i].masked { continue }
+            if !shares_spot(h, h.groups[i].spots, old, g.spots) { continue }
+            if g.judged is .Some(j) {
+                out.push(.Note { by: j.by.clone(), n: i + 1, verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() })
+                h.groups[i].judged = .Some(j.clone())
+            }
+            break
+        }
+    }
+    out
+}
+
+/// Whether two check-ups looked at the same places.
+pub fn same_places(a: [str], b: [str]) -> bool {
+    if a.len() != b.len() { return false }
+    for x in a {
+        let found = false
+        for y in b { if whitecell.host.same_path(x) == whitecell.host.same_path(y) { found = true } }
+        if !found { return false }
+    }
+    true
+}
+
+/// Writes down how many findings of an earlier check-up of the same places ask for nothing any more.
+pub fn Hunt.compare(mut h: Hunt, old: Hunt) {
+    h.since = old.at
+    h.cured = 0
+    for g in old.groups {
+        if g.alarm is .Kept { continue }
+        let still = false
+        for n in h.groups {
+            if n.alarm is .Kept || n.owner != g.owner || n.masked != g.masked { continue }
+            for a in n.spots { for b in g.spots { if h.spots[a].path == old.spots[b].path { still = true } } }
+        }
+        if !still { h.cured += 1 }
+    }
+}
+
+/// Whether two findings have the same line of the same file.
+priv fn shares_spot(h: Hunt, mine: [u64], old: Hunt, theirs: [u64]) -> bool {
+    for a in mine { for b in theirs { if h.spots[a].context == old.spots[b].context && h.spots[a].path == old.spots[b].path { return true } } }
+    false
+}
+
 /// The last `n` parts of a path.
 pub fn tail_of(path: str, n: u64) -> str {
     let parts = path.replace("/", "\\").split("\\")
@@ -186,11 +310,11 @@ pub fn tail_of(path: str, n: u64) -> str {
 /// What an AI is told about one finding. Neither the key nor its masked form is in it.
 pub fn Hunt.sheet_item(h: Hunt, i: u64, user: str) -> str {
     let spots = h.groups[i].spots.clone()
-    let out = "${i + 1}. ${whitecell.engine.advice(h.groups[i].owner).name}. In ${counted(spots.len(), "place", "places")}.\n"
+    let out = "${i + 1}. ${whitecell.engine.advice(h.groups[i].owner).name}. ${alarm_name(h.groups[i].alarm)}. In ${counted(spots.len(), "place", "places")}.\n"
     for k in 0..spots.len() {
         if k >= ASK_SPOTS { out.push("   - and ${spots.len() - k} more\n"); break }
         let s = h.spots[spots[k]].clone()
-        let git = if s.tracked && s.remote != "" { ", sent with git" } else if s.tracked { ", kept in git" } else { "" }
+        let git = if s.tracked && s.remote != "" { ", shared with git" } else if s.tracked { ", kept in git" } else { "" }
         out.push("   - ${whitecell.engine.place_name(s.place)}$git: ${whitecell.engine.redact(tail_of(s.path, 3), user)}\n")
         if s.context != "" { out.push("     ${s.context}\n") }
     }
@@ -221,6 +345,7 @@ pub fn Hunt.judge(mut h: Hunt, n: u64, j: Judged) -> bool {
 pub fn Hunt.as_text(h: Hunt, when: str) -> str {
     let out = "WhiteCell check-up\n$when\n\nFiles read: ${thousands(h.read)}\nDifferent keys and risks: ${thousands(h.groups.len())}\n"
     for a in BY_ALARM { out.push("${alarm_name(a)}: ${h.count(a)}\n") }
+    if h.cured > 0 { out.push("Cured since the last check-up: ${thousands(h.cured)}\n") }
     if h.summary != "" { out.push("\nIn short: ${h.summary}\n") }
     out.push("\nThis report never has a whole key: only how it begins and its last four characters.\n")
     for a in BY_ALARM {
@@ -229,8 +354,8 @@ pub fn Hunt.as_text(h: Hunt, when: str) -> str {
             let tip = whitecell.engine.advice(h.groups[i].owner)
             out.push("\n[${alarm_name(a)}] ${i + 1}. ${"${tip.name} ${h.groups[i].masked}".trim()}\n")
             if h.groups[i].judged is .Some(j) { out.push("  ${j.by}: ${verdict_words(j)} ${j.reason}\n") }
-            out.push("  ${tip.fix}\n")
-            if tip.page != "" { out.push("  ${tip.page}\n") }
+            for step in h.steps(i) { out.push("  $step\n") }
+            if h.page(i) != "" { out.push("  ${h.page(i)}\n") }
             for k in h.groups[i].spots {
                 out.push("  - ${h.spots[k].path}, line ${h.spots[k].line}\n")
                 if h.spots[k].context != "" { out.push("    ${h.spots[k].context}\n") }

@@ -102,7 +102,7 @@ priv fn by_plan(s: State, mut v: ui.View<Msg>) {
         else { "" }
     if state != "" {
         v.row("state", ui.Box { gap: 9.0, align: .Center }) { mut v =>
-            dot(mut v, "d", if s.code == "ready" { well() } else { blood() }, 9.0)
+            dot(mut v, "d", if s.code == "ready" { well() } else { tone(.Weak) }, 9.0)
             say(mut v, "t", state, 14.0, ui.FACE_SEMIBOLD, ink())
         }
     }
@@ -164,10 +164,10 @@ pub fn claude(s: State, mut v: ui.View<Msg>) {
         title(mut v, "How to ask Claude")
         say(mut v, "d", "Claude can say which findings are real and which to change first. It never gets the keys, and you see the text before it is sent.", 14.0, ui.FACE_REGULAR, soft())
         v.row("ways", ui.Box { gap: 10.0 }) { mut v =>
-            option_row(mut v, "code", "My Claude plan", "Through Claude Code. No extra cost: it counts towards your plan's limits.", s.choice.way == "code", .Way { way: "code" })
-            option_row(mut v, "api", "An API key", "Billed for each question, usually a few cents.", s.choice.way == "api", .Way { way: "api" })
+            option_row(mut v, "code", "My Claude plan", "Through Claude Code. No extra cost: it counts towards your plan's limits.", s.way == "code", .Way { way: "code" })
+            option_row(mut v, "api", "An API key", if s.has_key { "Billed for each question, usually a few cents." } else { "Billed for each question, usually a few cents. Used once a key is saved." }, s.way == "api", .Way { way: "api" })
         }
-        if s.choice.way == "api" { by_key(s, mut v) } else { by_plan(s, mut v) }
+        if s.way == "api" { by_key(s, mut v) } else { by_plan(s, mut v) }
     }
 }
 
@@ -177,7 +177,7 @@ pub fn send_screen(s: State, mut v: ui.View<Msg>) {
     let going = s.to_send().len()
     let own = s.choice.way == "code"
     title(mut v, "This is what Claude will get")
-    say(mut v, "d", "The keys are not in it: it says [KEY] where each one was. Your user name and e-mail addresses were taken out too. Leave out anything you do not want to send.", 14.0, ui.FACE_REGULAR, soft())
+    say(mut v, "d", "The keys, your user name and e-mail addresses were taken out: it says [KEY] where each key was. File names, server addresses and the rest of each line are there, so leave out anything you do not want to send.", 14.0, ui.FACE_REGULAR, soft())
     v.scroll("items", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
         for i in all {
             let out = s.left_out.contains(i)
@@ -200,7 +200,7 @@ pub fn send_screen(s: State, mut v: ui.View<Msg>) {
         else if s.task is .Ask { push(mut v, "stop", "Cancel question", .Plain, true, .Stop) }
         else { push(mut v, "send", "Send ${whitecell.record.counted(going, "finding", "findings")}", .Main, !s.busy() && going > 0 && (own || s.password.value != ""), .Send) }
         push(mut v, "back", "Back to the findings", .Quiet, true, .Go(.Findings))
-        if s.task is .Ask { say(mut v, "w", "Claude is reading them. It can take a couple of minutes.", 13.0, ui.FACE_REGULAR, blood()) }
+        if s.task is .Ask { say(mut v, "w", "Claude is reading them. It can take a couple of minutes.", 13.0, ui.FACE_SEMIBOLD, ink()) }
     }
 }
 

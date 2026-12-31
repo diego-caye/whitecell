@@ -78,7 +78,7 @@ pub fn finding_text(f: Finding) -> str {
     if f.page != "" { out.push("${f.page}\n") }
     if f.opinion is .Some(o) { out.push("${o.by} says: ${o.verdict}, ${o.hurry}. ${o.reason}\n") }
     for p in f.places {
-        let git = if p.sent_to != "" && p.kept_in_git { ", sent to ${p.sent_to}" } else if p.kept_in_git { ", kept in git" } else { "" }
+        let git = if p.goes_to != "" && p.kept_in_git { if p.already_sent { ", in a project sent to ${p.goes_to}" } else { ", to be sent to ${p.goes_to}" } } else if p.kept_in_git { ", kept in git" } else { "" }
         out.push("- ${p.path}, line ${p.line}$git\n")
         if p.code != "" { out.push("  ${p.code}\n") }
     }

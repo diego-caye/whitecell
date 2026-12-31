@@ -5,7 +5,7 @@ namespace whitecell.cli
 priv const PLACES: u64 = 5
 
 @derive(Eq, Show, std.Json)
-pub struct PlaceSeen { pub path: str, pub line: u64, pub code: str, pub kept_in_git: bool, pub sent_to: str }
+pub struct PlaceSeen { pub path: str, pub line: u64, pub code: str, pub kept_in_git: bool, pub goes_to: str, pub already_sent: bool }
 
 @derive(Eq, Show, std.Json)
 pub struct Opinion { pub by: str, pub verdict: str, pub hurry: str, pub reason: str }
@@ -27,7 +27,7 @@ pub struct Finding {
 }
 
 @derive(Eq, Show, std.Json)
-pub struct Counts { pub sent_with_git: u64, pub left_behind: u64, pub weak_spot: u64, pub to_check: u64, pub in_its_place: u64 }
+pub struct Counts { pub shared_with_git: u64, pub left_behind: u64, pub weak_spot: u64, pub to_check: u64, pub in_its_place: u64 }
 
 @derive(Eq, Show, std.Json)
 pub struct Report {
@@ -39,6 +39,8 @@ pub struct Report {
     pub files_read: u64
     pub files_not_read: u64
     pub counts: Counts
+    /// How many findings of the last check-up of the same paths are gone.
+    pub cured: u64
     pub findings: Vec<Finding>
     /// How many more there are after these.
     pub more_findings: u64
@@ -47,7 +49,7 @@ pub struct Report {
 /// The name other programs use for each kind.
 pub fn urgency_word(a: whitecell.engine.Alarm) -> str {
     match a {
-        .Published => "sent_with_git"
+        .Published => "shared_with_git"
         .Loose => "left_behind"
         .Weak => "weak_spot"
         .Doubtful => "to_check"
@@ -61,14 +63,16 @@ pub fn finding(h: whitecell.record.Hunt, i: u64, most: u64) -> Finding {
     let places: Vec<PlaceSeen> = []
     for k in g.spots {
         if places.len() >= most { break }
-        places.push(PlaceSeen { path: h.spots[k].path.clone(), line: h.spots[k].line, code: h.spots[k].context.clone(), kept_in_git: h.spots[k].tracked, sent_to: h.spots[k].remote.clone() })
+        places.push(PlaceSeen { path: h.spots[k].path.clone(), line: h.spots[k].line, code: h.spots[k].context.clone(), kept_in_git: h.spots[k].tracked, goes_to: h.spots[k].remote.clone(), already_sent: h.spots[k].sent })
     }
     let more = g.spots.len() - places.len()
+    let how = ""
+    for step in h.steps(i) { if how != "" { how.push(" ") }; how.push(step) }
     let opinion: Option<Opinion> = .None
     if g.judged is .Some(j) { opinion = .Some(Opinion { by: j.by.clone(), verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() }) }
     Finding {
         n: i + 1, what: tip.name, kind: if whitecell.engine.is_risk(g.owner) { "risk" } else { "key" }, urgency: urgency_word(g.alarm)
-        masked: g.masked.clone(), places, more_places: more, how_to_fix: tip.fix, page: tip.page, opinion
+        masked: g.masked.clone(), places, more_places: more, how_to_fix: how, page: h.page(i), opinion
     }
 }
 
@@ -82,8 +86,8 @@ pub fn report(h: whitecell.record.Hunt, check: str, urgency: str, from: u64, lim
     }
     Report {
         check: check.clone(), by: h.who.clone(), when: whitecell.record.moment(h.at), paths: h.targets.clone(), files_read: h.read, files_not_read: h.unread + h.away
-        counts: Counts { sent_with_git: h.count(.Published), left_behind: h.count(.Loose), weak_spot: h.count(.Weak), to_check: h.count(.Doubtful), in_its_place: h.count(.Kept) }
-        findings, more_findings: more
+        counts: Counts { shared_with_git: h.count(.Published), left_behind: h.count(.Loose), weak_spot: h.count(.Weak), to_check: h.count(.Doubtful), in_its_place: h.count(.Kept) }
+        cured: h.cured, findings, more_findings: more
     }
 }
 

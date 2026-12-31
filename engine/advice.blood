@@ -5,7 +5,8 @@ namespace whitecell.engine
 pub struct Advice { pub name: str, pub page: str, pub fix: str }
 
 priv fn tip(name: str, page: str, fix: str) -> Advice {
-    Advice { name: name.clone(), page: page.clone(), fix: fix.clone() }
+    // The window shows plain text.
+    Advice { name: name.clone(), page: page.clone(), fix: fix.replace("`", "\"") }
 }
 
 priv const RENEW: str = "Create a new one, put it where it is needed and delete the old one on the service's page."
@@ -47,6 +48,7 @@ pub fn advice(o: Owner) -> Advice {
         .Address => tip("Database password", "", "The address has the user and the password inside. Change the password on the server and write the address only in a file nobody shares.")
         .Session => tip("Saved session", "", "It is the pass of a session that has not expired yet. Sign out of that service so it stops working.")
         .Named => tip("Possible password", "", "It is next to a name such as `password` or `token`. Check whether it is real; if it is, change it where it is used.")
+        .Hashed => tip("Stored password", "", "It is scrambled, but whoever has it can try passwords until one fits. Keep copies of databases and lists of users out of projects, and change the passwords that were exposed.")
         .NoTls => tip("Certificate checks turned off", "https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html", "Anyone on the same network can pose as the server and read or change what is sent. Turn the check back on; if the server has its own certificate, add that certificate instead.")
         .OpenData => tip("Data open to everyone", "", "This rule lets anyone read or write, without signing in. Allow only the signed-in user, and only their own data.")
         .RunsInput => tip("Runs what a visitor sends", "https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html", "A visitor can make your server run anything. Do not run that text: compare it with a list of allowed values and call the right function yourself.")

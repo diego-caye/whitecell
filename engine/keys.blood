@@ -12,7 +12,7 @@ pub enum Owner {
     Stripe, StripeTest, MercadoPago, Shopify
     Slack, Discord, Telegram, SendGrid
     Notion, Linear, Figma, Postman
-    PrivateKey, Address, Session, Named
+    PrivateKey, Address, Session, Named, Hashed
     // Risks in the code; `risks.blood` finds them.
     NoTls, OpenData, RunsInput, BuiltCommand, BuiltQuery, UnsafeLoad, WeakHash, UnsignedPass
     RawHtml, DebugOn, AnyOrigin, BlindRun, LooseRights
@@ -29,10 +29,12 @@ pub struct Hit {
     pub context: str
 }
 
-/// How hard to look for passwords that have no known shape. `Loose` takes any assigned value, as in
-/// a settings file; `Strict` wants it to look random, as in source code.
+/// How hard to look for passwords that have no known shape. `Bare` is for files of settings, where
+/// anything given to a password is one; `Loose` is for notes, where it has to mix letters and digits;
+/// `Strict` is for source code, where it has to look random too. `Words` is for the few files that write
+/// `password value`, as in `.netrc`.
 @derive(Copy, Eq, Show)
-pub enum Depth { None, Strict, Loose }
+pub enum Depth { None, Strict, Loose, Bare, Words }
 
 /// What the search needs to know from outside: the Windows account and the time in seconds.
 pub struct Sight { pub user: str, pub now: i64 }
@@ -100,10 +102,12 @@ priv const FAKES: [str; 16] = [
 priv const NAMES: [str; 12] = [
     "password", "passwd", "contraseña", "contrasena", "secret", "token", "api_key", "apikey", "api-key", "access_key", "pwd", "passphrase",
 ]
+/// Names that can be for nothing else when they end like this.
+priv const SURE: [str; 8] = ["password", "passwd", "pass", "pwd", "passphrase", "contraseña", "contrasena", "secret"]
 /// Names that hold one of those words and still are no secret.
-priv const NO_SECRET: [str; 23] = [
+priv const NO_SECRET: [str; 28] = [
     "public", "path", "file", "url", "type", "name", "length", "count", "tokens", "tokeniz", "field", "label", "policy", "hash", "expir", "prefix", "_id", "regex",
-    "encryption", "encrypted", "dialog", "version", "algorithm",
+    "encryption", "encrypted", "dialog", "version", "algorithm", "publishable", "anon_key", "site_key", "bypass", "compass",
 ]
 /// How far a line may run before the file is taken for one that a tool packed, full of other
 /// people's values.
@@ -261,7 +265,7 @@ priv fn address_at(d: [u8], at: u64) -> Option<(u64, u64)> {
 /// Whether a password is one of the words everybody writes in an example.
 priv fn is_plain(v: [u8]) -> bool {
     let low = text_of(lowered(v))
-    if one_of(low, ["password", "passwd", "secret", "postgres", "mysql", "root", "admin", "user", "guest", "test", "default", "undefined", "contraseña", "required", "optional", "string"]) { return true }
+    if one_of(low, ["password", "passwd", "secret", "postgres", "mysql", "root", "admin", "user", "guest", "test", "default", "undefined", "contraseña", "required", "optional", "string", "enabled", "disabled", "prompt"]) { return true }
     for w in FAKES { if low.contains(w) { return true } }
     false
 }
@@ -273,6 +277,49 @@ priv fn names_any(name: [u8], words: [str]) -> bool {
         for i in 0..name.len() { if lower(name[i]) == raw[0] && here(name, i, raw) { return true } }
     }
     false
+}
+
+priv fn ends_any(name: [u8], words: [str]) -> bool {
+    for w in words {
+        let raw: [u8] = w
+        if name.len() >= raw.len() && here(name, name.len() - raw.len(), raw) { return true }
+    }
+    false
+}
+
+/// How much a name says that its value is a password.
+@derive(Copy, Eq)
+priv enum Hint { No, Maybe, Sure }
+
+priv fn hint_of(name: [u8], depth: Depth) -> Hint {
+    if name.len() < 3 || names_any(name, NO_SECRET) { return .No }
+    if ends_any(name, SURE) { return .Sure }
+    // `auth` alone is how npm and Docker call a user and a password written together.
+    if names_any(name, NAMES) || ends_any(name, ["_auth"]) || (name.len() == 4 && here(name, 0, "auth")) { return .Maybe }
+    if depth is .Bare && ends_any(name, ["_key", "_salt"]) { return .Maybe }
+    .No
+}
+
+/// Whether `v` could be the password of a name like that.
+priv fn is_password(v: [u8], hint: Hint, depth: Depth) -> bool {
+    if v.len() > 256 || hint is .No { return false }
+    let sure = hint is .Sure
+    let least: u64 = if sure { if depth is .Bare { 6 } else { 8 } } else if depth is .Strict { 16 } else { 8 }
+    if v.len() < least { return false }
+    // The places where a value will go, and pieces of code.
+    let c = v[0]
+    if c == '$' || c == '{' || c == '<' || c == '%' || c == '(' || c == '[' || c == '/' || c == '.' || c == '*' || c == '-' || c == '@' || c == '#' { return false }
+    if v.len() < 20 || variety(v) < 14 { for k in 0..v.len() { if v[k] == '(' || v[k] == '{' || v[k] == '<' || v[k] == '\\' { return false } } }
+    if has(v, "://") || has(v, "process.env") || has(v, "()") || has(v, "$${") || has(v, "{{") || is_plain(v) || (has(v, "/") && has(v, ".")) { return false }
+    if sure && depth is .Bare { return variety(v) >= 4 }
+    if variety(v) < 6 || !mixed(v) { return false }
+    sure || !(depth is .Strict) || variety(v) >= 10
+}
+
+/// Whether what is at `at` comes after so much text without a new line that a tool packed the file.
+priv fn is_packed(d: [u8], at: u64) -> bool {
+    if at < LONG_LINE { return false }
+    std.bytes.find_byte(d, at - LONG_LINE, at, '\n') >= at
 }
 
 /// The value given to a name with a word such as `password`, when the `=` or `:` is at `at`.
@@ -287,24 +334,85 @@ priv fn named_at(d: [u8], at: u64, depth: Depth) -> Option<(u64, u64)> {
     while e > 0 && (d[e - 1] == ' ' || d[e - 1] == '"' || d[e - 1] == '\'') { e -= 1 }
     let b = e
     while b > 0 && e - b < 60 && (word(d[b - 1]) || d[b - 1] >= 128) { b -= 1 }
-    if e - b < 3 { return .None }
-    if !names_any(d[b..e], NAMES) || names_any(d[b..e], NO_SECRET) { return .None }
+    let hint = hint_of(d[b..e], depth)
+    if hint is .No { return .None }
     let end = i
     while end < d.len() && end - i < 300 && d[end] > 32 && (if quoted { d[end] != quote } else { d[end] != ',' && d[end] != ';' && d[end] != '"' }) { end += 1 }
     if quoted && (end >= d.len() || d[end] != quote) { return .None }
     let v = d[i..end]
-    let least: u64 = if depth is .Strict { 16 } else { 8 }
-    if v.len() < least || v.len() > 256 || shape_at(d, i) is .Some(_) { return .None }
-    let c = v[0]
-    if c == '$' || c == '{' || c == '<' || c == '%' || c == '(' || c == '[' || c == '/' || c == '.' || c == '*' || c == '-' { return .None }
-    for k in 0..v.len() { if v[k] == '(' || v[k] == '{' || v[k] == '<' || v[k] == '\\' { return .None } }
-    if has(v, "://") || has(v, "process.env") || is_plain(v) || variety(v) < 6 || !mixed(v) || (has(v, "/") && has(v, ".")) { return .None }
-    if depth is .Strict {
-        if variety(v) < 10 { return .None }
-        let back = if at > LONG_LINE { at - LONG_LINE } else { 0 }
-        if at - back == LONG_LINE && std.bytes.find_byte(d, back, at, '\n') >= at { return .None }
-    }
+    if v.len() == 0 || shape_at(d, i) is .Some(_) || !is_password(v, hint, depth) { return .None }
+    if depth is .Strict && is_packed(d, at) { return .None }
     .Some((i, end))
+}
+
+/// The value in `define('DB_PASSWORD', 'value')`, which is how WordPress keeps its own, when the comma is at `at`.
+priv fn defined_at(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let e = at
+    if e < 12 || (d[e - 1] != '\'' && d[e - 1] != '"') { return .None }
+    e -= 1
+    let b = e
+    while b > 0 && e - b < 60 && word(d[b - 1]) { b -= 1 }
+    let o = b
+    while o > 0 && b - o < 3 && (d[o - 1] == '\'' || d[o - 1] == '"' || d[o - 1] == ' ') { o -= 1 }
+    if o < 7 || !begins(d, o - 7, "define(") { return .None }
+    let hint = hint_of(d[b..e], .Bare)
+    if hint is .No { return .None }
+    let i = at + 1
+    while i < d.len() && d[i] == ' ' { i += 1 }
+    if i >= d.len() || (d[i] != '\'' && d[i] != '"') { return .None }
+    let end = i + 1
+    while end < d.len() && end - i < 300 && d[end] != d[i] && d[end] != '\n' { end += 1 }
+    if end >= d.len() || d[end] != d[i] { return .None }
+    let v = d[i + 1..end]
+    // WordPress makes its own with any character of the keyboard.
+    if (v.len() >= 40 && variety(v) >= 20) || is_password(v, hint, .Bare) { .Some((i + 1, end)) } else { .None }
+}
+
+/// The text of `<Pass>value</Pass>`, when the `>` of the first tag is at `at`.
+priv fn tagged_at(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let b = at
+    while b > 0 && at - b < 80 && d[b - 1] != '<' && d[b - 1] != '\n' { b -= 1 }
+    if b == 0 || d[b - 1] != '<' { return .None }
+    let name = d[b..b + run_len(d, b)]
+    let hint = hint_of(name, .Bare)
+    if hint is .No { return .None }
+    let end = at + 1
+    while end < d.len() && end - at < 300 && d[end] > 32 && d[end] != '<' { end += 1 }
+    if end + 1 >= d.len() || d[end] != '<' || d[end + 1] != '/' || !is_password(d[at + 1..end], hint, .Bare) { return .None }
+    .Some((at + 1, end))
+}
+
+/// The password of `password value`, as in `.netrc`, when that word has just ended at `at`.
+priv fn spaced_at(d: [u8], at: u64) -> Option<(u64, u64)> {
+    let i = at
+    while i < d.len() && (d[i] == ' ' || d[i] == '\t') { i += 1 }
+    if i == at || i >= d.len() { return .None }
+    let quoted = d[i] == '"'
+    if quoted { i += 1 }
+    let end = i
+    while end < d.len() && d[end] > 32 && d[end] != '"' { end += 1 }
+    if end - i < 4 || is_plain(d[i..end]) { .None } else { .Some((i, end)) }
+}
+
+/// Where a private key of PuTTY that has no password ends.
+priv fn putty_end(d: [u8], at: u64) -> Option<u64> {
+    let last = if at + 8192 < d.len() { at + 8192 } else { d.len() }
+    let lines = std.bytes.find(d, at, last, "Private-Lines:")
+    if lines >= last || std.bytes.find(d, at, lines, "Encryption: none") >= lines || !has_body(d, lines) { return .None }
+    .Some(std.bytes.find(d, lines, last, "Private-MAC:"))
+}
+
+/// A stored password that starts at `at`, as systems and databases keep them: `$2b$10$…`, `$6$…`. Whoever
+/// has it can try passwords until one fits.
+priv fn hash_end(d: [u8], at: u64) -> Option<u64> {
+    let least: u64 = 0
+    for (mark, n) in [("$$2a$$", 53u64), ("$$2b$$", 53u64), ("$$2y$$", 53u64), ("$$apr1$$", 22u64), ("$$1$$", 22u64), ("$$5$$", 43u64), ("$$6$$", 86u64), ("$$y$$", 60u64), ("$$argon2", 50u64)] {
+        if begins(d, at, mark) { least = mark.len() + n; break }
+    }
+    if least == 0 { return .None }
+    let e = at + 1
+    while e < d.len() && (word(d[e]) || d[e] == '$' || d[e] == '.' || d[e] == '/' || d[e] == '+' || d[e] == '=' || d[e] == ',') { e += 1 }
+    if e - at < least || variety(d[at..e]) < 14 { .None } else { .Some(e) }
 }
 
 /// The service whose keys look like what starts at `at`, and where that ends.
@@ -390,6 +498,18 @@ priv fn word_key(d: [u8], i: u64, n: u64, now: i64) -> Option<(u64, Owner, str)>
     .None
 }
 
+/// The key of a file that holds nothing else, such as `master.key` or `token`. Its name says what it is.
+pub fn find_sole(d: [u8], path: str, sight: Sight, mut out: Vec<Hit>) {
+    let name = std.text.lower(leaf(path))
+    if !(one_of(ext(name), ["key", "token", "secret"]) || names_any(name, NAMES)) || names_any(name, NO_SECRET) { return }
+    let b = d.len()
+    while b > 0 && d[b - 1] <= 32 { b -= 1 }
+    let v = d[0..b]
+    if v.len() < 16 || v.len() > 200 || is_plain(v) || !mixed(v) || variety(v) < 8 { return }
+    for i in 0..v.len() { if v[i] <= 32 || v[i] >= 127 { return } }
+    out.push(Hit { owner: .Named, value: text_of(v), masked: "", line: 1, context: context_of(d, 0, b, sight.user) })
+}
+
 /// Looks for keys that start in `d[from..to]`. Lines count from the start of `d`.
 pub fn find_keys(d: [u8], from: u64, to: u64, depth: Depth, sight: Sight, mut out: Vec<Hit>) {
     let i = from
@@ -407,6 +527,14 @@ pub fn find_keys(d: [u8], from: u64, to: u64, depth: Depth, sight: Sight, mut ou
             if n >= 16 || n == 2 || n == 5 || (n >= 7 && n <= 11) {
                 if word_key(d, i, n, sight.now) is .Some((end, o, mark)) { hit = .Some((i, end, o, mark)) }
             }
+            if n == 8 && depth is .Words && here(d, i, "password") && spaced_at(d, next) is .Some((a, b)) { hit = .Some((a, b, .Named, "")) }
+            if c == 'P' && begins(d, i, "PuTTY-User-Key-File-") && putty_end(d, i) is .Some(end) { hit = .Some((i, end, .PrivateKey, "")) }
+        } else if c == '$' {
+            if hash_end(d, i) is .Some(end) { hit = .Some((i, end, .Hashed, "")) }
+        } else if c == ',' && depth is .Strict {
+            if defined_at(d, i) is .Some((a, b)) { hit = .Some((a, b, .Named, "")) }
+        } else if c == '>' && (depth is .Loose || depth is .Bare) {
+            if tagged_at(d, i) is .Some((a, b)) { hit = .Some((a, b, .Named, "")) }
         } else if c == '\\' {
             // `\n` inside a JSON text is a new line and not the letter before the next word.
             if next < d.len() { next += if d[next] == 'u' { 5 } else { 1 } }

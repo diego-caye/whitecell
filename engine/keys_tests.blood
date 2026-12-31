@@ -129,10 +129,13 @@ test "the place says how urgent a key is" {
     assert place_of("D:\\shop\\src\\pay.test.ts") == Place.Trial && place_of("D:\\shop\\.env.example") == Place.Trial
     // A password in a settings file is where it belongs, unless git sends that file to a server.
     assert alarm_of(.Named, .Settings, false) == Alarm.Kept && alarm_of(.Named, .Settings, true) == Alarm.Published
-    assert place_of("D:\\shop\\storage\\secrets\\google.json") == Place.Store && place_of("D:\\shop\\src\\secrets\\load.py") == Place.Project
+    assert place_of("D:\\shop\\storage\\secrets\\google.json") == Place.Store && place_of("D:\\shop\\secrets\\google.json.prev") == Place.Store && place_of("D:\\shop\\src\\secrets\\load.py") == Place.Project
     // Programs keep their own sign-ins in AppData, but people write in some corners of it.
     assert place_of("C:\\Users\\ana\\AppData\\Roaming\\obs-studio\\basic.json") == Place.Store && place_of("C:\\Users\\ana\\AppData\\Local\\Temp\\x.txt") == Place.Temporary
     assert place_of("C:\\Users\\ana\\AppData\\Local\\Packages\\Microsoft.MicrosoftStickyNotes_8w\\LocalState\\plum.sqlite") == Place.Project
+    // Manuals and tests are full of made-up passwords, but a key with its shape is told wherever it is.
+    let manual = "D:\\lib\\docs\\signin.md"
+    assert is_made_up(.Named, manual, .Project, true) && !is_made_up(.Named, manual, .Project, false) && !is_made_up(.Github, manual, .Project, true)
     // A saved web page is full of keys made for its visitors.
     assert place_of("D:\\shop\\saved\\video.html") == Place.Page
     assert alarm_of(.Google, .Page, true) == Alarm.Doubtful && alarm_of(.Github, .Page, false) == Alarm.Loose
@@ -208,4 +211,49 @@ test "long words are measured like short ones" {
         }
         assert run_len(all[..n], 0) == n
     }
+}
+
+/// What stands for `KEY` in the only finding of a line of the file `name`, or `""`.
+priv fn told(name: str, line: str) -> str {
+    let hits = seek(line, depth_of(name))
+    if hits.len() == 1 { hits[0].value.clone() } else { "" }
+}
+
+test "passwords are found in the usual settings files" {
+    assert told(".bashrc", "export GMAIL_PASSWORD=\"Lluvia-45\"") == "Lluvia-45"
+    assert told(".env", "DB_PASSWORD=perroverde") == "perroverde"
+    assert told(".netrc", "machine mail.site.org login ana password lluvia45") == "lluvia45"
+    assert told("sftp.json", "    \"password\": \"lluvia45\",") == "lluvia45"
+    assert told("config.json", "\"auth\": \"YW5hOmxsdXZpYTQ1Zm9v\"") == "YW5hOmxsdXZpYTQ1Zm9v"
+    assert told("sites.xml", "<Pass encoding=\"base64\">bGx1dmlhNDU=</Pass>") == "bGx1dmlhNDU="
+    assert told("wp-config.php", "define( 'DB_PASSWORD', 'lluvia' );") == "lluvia"
+    assert told("wp-config.php", "define('AUTH_KEY', 'q7(R >k&Z2m|X{v9}T<b;L4^w*H8!s~J0d%N5c?Y1f:G3,p.K6@a');") == "q7(R >k&Z2m|X{v9}T<b;L4^w*H8!s~J0d%N5c?Y1f:G3,p.K6@a"
+    assert told("settings.py", "SECRET_KEY = 'q7=!Rk(Zm^_t[sXv29954T)bLw+$$Hsd'") == "q7=!Rk(Zm^_t[sXv29954T)bLw+$$Hsd"
+}
+
+test "stored passwords and the keys of PuTTY are found" {
+    let salted = "$$2b$$12$$${invent("", 53)}"
+    let hits = seek("ana:$salted:0", .None)
+    assert hits.len() == 1 && hits[0].owner == Owner.Hashed && hits[0].masked == ""
+    let ppk = "PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none\nPrivate-Lines: 1\n${invent("", 64)}\nPrivate-MAC: 1\n"
+    let keys = seek(ppk, .None)
+    assert keys.len() == 1 && keys[0].owner == Owner.PrivateKey
+    assert seek(ppk.replace("none", "aes256-cbc"), .None).len() == 0
+}
+
+test "a file that holds only a key is found by its name" {
+    let key = invent("", 32)
+    let sight = Sight { user: "ana", now: 1800000000 }
+    let out: Vec<Hit> = []
+    find_sole("$key\n", "D:\\shop\\config\\master.key", sight, mut out)
+    assert out.len() == 1 && out[0].value == key && out[0].context == "[KEY]"
+    find_sole("$key\n", "D:\\shop\\version", sight, mut out)
+    find_sole("nothing to see here\n", "D:\\shop\\master.key", sight, mut out)
+    assert out.len() == 1
+}
+
+test "settings that are not passwords are left alone" {
+    for line in ["PASSWORD_MIN_LENGTH=12", "password=$${DB_PASSWORD}", "PASS=required", "BYPASS=yes-please", "PUBLIC_KEY=q7RkZ2mXv9TbLw4H", "save_password=true", "secret = your-secret-here", "TOKEN_URL=https://site.org/token1"] { assert told(".env", line) == "" }
+    for line in ["password = input(\"Password: \")", "secret: \"{token12345}\"", "\"password\": \"Password\"", "pass = \"onlyletters\""] { assert told("app.py", line) == "" }
+    assert told("notes.md", "Password: required, ask Ana") == ""
 }
