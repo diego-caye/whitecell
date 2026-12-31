@@ -1,6 +1,6 @@
 /// Finds keys and passwords left in readable text, and tells the real ones from the examples that
 /// fill manuals and libraries.
-namespace whitecell.engine
+namespace whitecell.domain
 
 /// What was found: a key, named after what it opens, or a risk in the code. Each one has its advice
 /// in `advice`.

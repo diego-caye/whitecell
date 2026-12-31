@@ -1,7 +1,7 @@
 /// Finds risky lines in the code of a project: checks turned off, data left open, and text from
 /// outside that ends up running as an order. It goes line by line and prefers to miss a doubtful
 /// one over crying wolf.
-namespace whitecell.engine
+namespace whitecell.domain
 
 /// Longer lines are packed code, which nobody wrote by hand.
 priv const PACKED: u64 = 400

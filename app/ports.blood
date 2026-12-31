@@ -1,0 +1,32 @@
+/// What the program needs from Windows that Blood does not have already. `adapters` has the real ones; files, time
+/// and settings go through Blood's own `Fs`, `Clock` and `Env`.
+namespace whitecell.app
+
+/// Whether a file is only in the cloud, as OneDrive leaves them: opening it would download it.
+pub shareable service Cloud {
+    fn is_away(path: str) -> bool
+}
+
+/// This same program, run again hidden and on its own to do a job.
+pub service Jobs {
+    /// Gives it `typed` on its standard input. Answers its process id, or `0` if it could not be started.
+    fn start(args: Vec<str>, typed: str) -> u64
+    fn is_alive(pid: u64) -> bool
+    /// Ends it and whatever it started, such as Claude Code.
+    fn stop(pid: u64)
+}
+
+/// For tests: only these files are away.
+pub layer Cloud.Fixed(move away: Vec<str>): Cloud {
+    fn is_away(path: str) -> bool { away.contains(path) }
+}
+
+/// For tests: starts nothing, and leaves what was asked in `/asked.txt`.
+pub layer Jobs.Fixed(pid: u64, alive: bool): Jobs needs { std.sys.Fs } {
+    fn start(args: Vec<str>, _typed: str) -> u64 {
+        let _ = try std.sys.write_text("/asked.txt", std.text.join(args, "\n"))
+        pid
+    }
+    fn is_alive(_pid: u64) -> bool { alive }
+    fn stop(_pid: u64) {}
+}

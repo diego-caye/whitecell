@@ -11,7 +11,7 @@ priv fn places(s: State, mut v: ui.View<Msg>) {
     v.col("places", ui.Box { gap: 10.0, style: box }) { mut v =>
         for i in 0..s.hunt.targets.len() {
             v.row_ix(i, ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 6.0 } }) { mut v =>
-                say(mut v, "path", whitecell.record.short(s.hunt.targets[i], 78), 14.0, ui.FACE_REGULAR, ink())
+                say(mut v, "path", whitecell.domain.short(s.hunt.targets[i], 78), 14.0, ui.FACE_REGULAR, ink())
                 push(mut v, "x", "Remove", .Quiet, free, .Drop(i))
             }
         }
@@ -27,7 +27,7 @@ priv fn places(s: State, mut v: ui.View<Msg>) {
 /// One earlier check-up, which opens with a click.
 priv fn past_row(s: State, i: u64, mut v: ui.View<Msg>) {
     let p = s.pasts[i]
-    let where = if p.roots.len() == 0 { "" } else if p.roots.len() == 1 { whitecell.record.short(p.roots[0], 56) } else { "${whitecell.record.short(p.roots[0], 44)} and ${p.roots.len() - 1} more" }
+    let where = if p.roots.len() == 0 { "" } else if p.roots.len() == 1 { whitecell.domain.short(p.roots[0], 56) } else { "${whitecell.domain.short(p.roots[0], 44)} and ${p.roots.len() - 1} more" }
     let st = v.style(ui.Style { radius: 10.0, pad: ui.Insets.xy(12.0, 9.0), hover_bg: .Some(wash()) })
     v.row_ix(i, ui.Box { gap: 14.0, align: .Center, style: st }) { mut v =>
         v.on_click(.See { path: p.path.clone() })
@@ -66,15 +66,15 @@ priv fn choosing(s: State, mut v: ui.View<Msg>) {
 priv fn headline(s: State) -> str {
     let h = s.hunt
     if !h.done {
-        if !h.ready { return "Listing files: ${whitecell.record.thousands(h.files)}" }
-        return "Reading ${whitecell.record.thousands(h.read)} of ${whitecell.record.thousands(h.files)} files"
+        if !h.ready { return "Listing files: ${whitecell.domain.thousands(h.files)}" }
+        return "Reading ${whitecell.domain.thousands(h.read)} of ${whitecell.domain.thousands(h.files)} files"
     }
     let out = h.count(.Published)
-    if out > 0 { return "${whitecell.record.counted(out, "key is", "keys are")} shared with git" }
+    if out > 0 { return "${whitecell.domain.counted(out, "key is", "keys are")} shared with git" }
     let loose = h.count(.Loose)
-    if loose > 0 { return "${whitecell.record.counted(loose, "key was", "keys were")} left behind" }
+    if loose > 0 { return "${whitecell.domain.counted(loose, "key was", "keys were")} left behind" }
     let weak = h.count(.Weak)
-    if weak > 0 { return "${whitecell.record.counted(weak, "weak spot", "weak spots")} in your code" }
+    if weak > 0 { return "${whitecell.domain.counted(weak, "weak spot", "weak spots")} in your code" }
     if h.read == 0 { return "There was nothing to read here" }
     if h.groups.len() == 0 { return "All clean" }
     if h.count(.Doubtful) > 0 { return "Only things to check" }
@@ -84,14 +84,14 @@ priv fn headline(s: State) -> str {
 /// What was read, where, and what was not.
 priv fn tally(s: State) -> str {
     let h = s.hunt
-    let where = if h.targets.len() == 0 { "" } else if h.targets.len() == 1 { " in ${whitecell.record.short(h.targets[0], 60)}" } else { " in ${whitecell.record.short(h.targets[0], 44)} and ${h.targets.len() - 1} more" }
-    let out = "${whitecell.record.counted(h.read, "file", "files")} read$where"
-    if h.done { out.push(", in ${whitecell.record.seconds_text(h.took_ms)}") }
+    let where = if h.targets.len() == 0 { "" } else if h.targets.len() == 1 { " in ${whitecell.domain.short(h.targets[0], 60)}" } else { " in ${whitecell.domain.short(h.targets[0], 44)} and ${h.targets.len() - 1} more" }
+    let out = "${whitecell.domain.counted(h.read, "file", "files")} read$where"
+    if h.done { out.push(", in ${whitecell.domain.seconds_text(h.took_ms)}") }
     out.push(".")
-    if h.unread > 0 { out.push(" ${whitecell.record.thousands(h.unread)} could not be opened.") }
-    if h.away > 0 { out.push(" ${whitecell.record.thousands(h.away)} only in the cloud, not downloaded.") }
-    if h.big > 0 { out.push(" Only the beginning of ${whitecell.record.counted(h.big, "very large file", "very large files")} was read.") }
-    if h.lost > 0 { out.push(" Up to ${whitecell.record.thousands(h.lost)} were not read because of a crash.") }
+    if h.unread > 0 { out.push(" ${whitecell.domain.thousands(h.unread)} could not be opened.") }
+    if h.away > 0 { out.push(" ${whitecell.domain.thousands(h.away)} only in the cloud, not downloaded.") }
+    if h.big > 0 { out.push(" Only the beginning of ${whitecell.domain.counted(h.big, "very large file", "very large files")} was read.") }
+    if h.lost > 0 { out.push(" Up to ${whitecell.domain.thousands(h.lost)} were not read because of a crash.") }
     out
 }
 
@@ -99,11 +99,11 @@ priv fn spot_row(s: State, at: u64, mut v: ui.View<Msg>) {
     let spot = s.hunt.spots[at].clone()
     v.row_ix(at, ui.Box { gap: 12.0, align: .Center }) { mut v =>
         v.col("d", ui.Box { gap: 5.0 }) { mut v =>
-            let to = whitecell.record.short(spot.remote.replace("https://", ""), 50)
+            let to = whitecell.domain.short(spot.remote.replace("https://", ""), 50)
             let git = if !spot.tracked { "" } else if spot.remote == "" { ". Git keeps it, with no server" } else if spot.sent { ". Git keeps it in a project sent to $to" } else { ". Not sent yet: git will send it to $to" }
-            let where: str = whitecell.record.short(s.hunt.seen_from(spot.path), 84)
-            say(mut v, "p", "$where, line ${whitecell.record.thousands(spot.line)}$git", 12.5, ui.FACE_REGULAR, soft())
-            if spot.context != "" { code(mut v, "c", whitecell.record.short(spot.context, 96)) }
+            let where: str = whitecell.domain.short(s.hunt.seen_from(spot.path), 84)
+            say(mut v, "p", "$where, line ${whitecell.domain.thousands(spot.line)}$git", 12.5, ui.FACE_REGULAR, soft())
+            if spot.context != "" { code(mut v, "c", whitecell.domain.short(spot.context, 96)) }
         }
         push(mut v, "show", "Show file", .Quiet, true, .Reveal(at))
     }
@@ -124,7 +124,7 @@ priv fn steps(s: State, i: u64, mut v: ui.View<Msg>) {
 
 priv fn finding_row(s: State, i: u64, mut v: ui.View<Msg>) {
     let g = s.hunt.groups[i]
-    let tip = whitecell.engine.advice(g.owner)
+    let tip = whitecell.domain.advice(g.owner)
     let open = s.open.contains(i)
     let st = v.style(ui.Style { opacity: if g.is_example() && !open { 0.55 } else { 1.0 }, radius: 10.0, bg: .Some(if open { wash() } else { ui.Color.clear() }) })
     v.col_ix(i, ui.Box { style: st }) { mut v =>
@@ -138,9 +138,9 @@ priv fn finding_row(s: State, i: u64, mut v: ui.View<Msg>) {
                     tag(mut v, "what", tip.name, 14.0, ui.FACE_SEMIBOLD, ink())
                     if g.masked != "" { tag(mut v, "key", g.masked, 12.0, ui.FACE_MONO, soft()) }
                 }
-                let first = whitecell.record.short(s.hunt.seen_from(s.hunt.spots[g.spots[0]].path), 72)
-                say(mut v, "where", if g.spots.len() == 1 { first } else { "$first and ${whitecell.record.counted(g.spots.len() - 1, "more place", "more places")}" }, 12.5, ui.FACE_REGULAR, soft())
-                if g.judged is .Some(j) { say(mut v, "says", "${j.by}: ${whitecell.record.verdict_words(j)} ${j.reason}", 12.5, ui.FACE_REGULAR, ink()) }
+                let first = whitecell.domain.short(s.hunt.seen_from(s.hunt.spots[g.spots[0]].path), 72)
+                say(mut v, "where", if g.spots.len() == 1 { first } else { "$first and ${whitecell.domain.counted(g.spots.len() - 1, "more place", "more places")}" }, 12.5, ui.FACE_REGULAR, soft())
+                if g.judged is .Some(j) { say(mut v, "says", "${j.by}: ${whitecell.domain.verdict_words(j)} ${j.reason}", 12.5, ui.FACE_REGULAR, ink()) }
                 else if s.left_out.contains(i) && s.hunt.summary != "" { say(mut v, "says", "Not sent to Claude.", 12.5, ui.FACE_REGULAR, soft()) }
             }
             v.system_symbol("way", if open { "chevron.up" } else { "chevron.down" }, 18.0, 11.0, 0u8, .Color { color: soft() })
@@ -149,7 +149,7 @@ priv fn finding_row(s: State, i: u64, mut v: ui.View<Msg>) {
             v.col("more", ui.Box { gap: 12.0, pad: ui.Insets { left: 50.0, top: 2.0, right: 12.0, bottom: 16.0 } }) { mut v =>
                 steps(s, i, mut v)
                 let page = s.hunt.page(i)
-                if page != "" { push(mut v, "page", if whitecell.engine.is_risk(g.owner) { "Read more about it" } else { "Open the page to change it" }, .Plain, true, .OpenPage { page }) }
+                if page != "" { push(mut v, "page", if whitecell.domain.is_risk(g.owner) { "Read more about it" } else { "Open the page to change it" }, .Plain, true, .OpenPage { page }) }
                 for k in 0..g.spots.len() {
                     if k >= SPOTS_SHOWN {
                         say(mut v, "rest", "And ${g.spots.len() - k} more places. The saved report lists them all.", 12.5, ui.FACE_REGULAR, soft())
@@ -163,15 +163,15 @@ priv fn finding_row(s: State, i: u64, mut v: ui.View<Msg>) {
 }
 
 /// One kind of finding, with why it matters said once.
-priv fn section(s: State, a: whitecell.engine.Alarm, rows: Vec<u64>, mut v: ui.View<Msg>) {
-    v.col(whitecell.record.alarm_name(a), ui.Box { gap: 2.0, pad: ui.Insets { bottom: 20.0 } }) { mut v =>
+priv fn section(s: State, a: whitecell.domain.Alarm, rows: Vec<u64>, mut v: ui.View<Msg>) {
+    v.col(whitecell.domain.alarm_name(a), ui.Box { gap: 2.0, pad: ui.Insets { bottom: 20.0 } }) { mut v =>
         v.col("h", ui.Box { gap: 3.0, pad: ui.Insets { left: 12.0, bottom: 6.0 } }) { mut v =>
             v.row("t", ui.Box { gap: 9.0, align: .Center }) { mut v =>
                 dot(mut v, "dot", tone(a), 11.0)
-                tag(mut v, "name", whitecell.record.alarm_label(a, s.hunt.count(a)), 17.0, HEAD, ink())
+                tag(mut v, "name", whitecell.domain.alarm_label(a, s.hunt.count(a)), 17.0, HEAD, ink())
                 v.describe_heading()
             }
-            say(mut v, "why", whitecell.record.alarm_reason(a), 13.0, ui.FACE_REGULAR, soft())
+            say(mut v, "why", whitecell.domain.alarm_reason(a), 13.0, ui.FACE_REGULAR, soft())
         }
         for i in rows { finding_row(s, i, mut v) }
     }
@@ -184,7 +184,7 @@ priv fn results(s: State, mut v: ui.View<Msg>) {
         v.col("t", ui.Box { gap: 4.0 }) { mut v =>
             title(mut v, headline(s))
             say(mut v, "tally", "$by${tally(s)}$when", 13.0, ui.FACE_REGULAR, soft())
-            if s.hunt.done && s.hunt.cured > 0 { say(mut v, "cured", "${whitecell.record.counted(s.hunt.cured, "finding", "findings")} cured since the check-up before this one.", 13.0, ui.FACE_SEMIBOLD, well()) }
+            if s.hunt.done && s.hunt.cured > 0 { say(mut v, "cured", "${whitecell.domain.counted(s.hunt.cured, "finding", "findings")} cured since the check-up before this one.", 13.0, ui.FACE_SEMIBOLD, well()) }
         }
         if s.task is .Hunt { push(mut v, "stop", "Stop", .Plain, true, .Stop) }
         if s.hunt.done {
@@ -196,7 +196,7 @@ priv fn results(s: State, mut v: ui.View<Msg>) {
     }
     if s.task is .Ask { say(mut v, "wait", "Claude is reading them. The answer can take a couple of minutes.", 13.0, ui.FACE_SEMIBOLD, ink()) }
     // Another key for each filter, so its list begins at the top.
-    v.scroll(if s.only is .Some(a) { "rows, ${whitecell.record.alarm_name(a)}" } else { "rows" }, ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+    v.scroll(if s.only is .Some(a) { "rows, ${whitecell.domain.alarm_name(a)}" } else { "rows" }, ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
         if s.hunt.summary != "" {
             let quote = v.style(ui.Style { bg: .Some(tray()), radius: 14.0, pad: ui.Insets.xy(16.0, 13.0) })
             v.col("sum", ui.Box { gap: 3.0, style: quote }) { mut v =>
@@ -204,18 +204,18 @@ priv fn results(s: State, mut v: ui.View<Msg>) {
                 say(mut v, "t", s.hunt.summary, 13.5, ui.FACE_REGULAR, ink())
                 let missing: u64 = 0
                 for g in s.hunt.groups { if g.judged is .None { missing += 1 } }
-                if missing > 0 { say(mut v, "m", "${whitecell.record.counted(missing, "finding was", "findings were")} left out of this answer.", 12.5, ui.FACE_REGULAR, soft()) }
+                if missing > 0 { say(mut v, "m", "${whitecell.domain.counted(missing, "finding was", "findings were")} left out of this answer.", 12.5, ui.FACE_REGULAR, soft()) }
             }
             v.spacer("gap", .Fill, .Fixed { pt: 12.0 })
         }
         if s.only is .Some(a) {
             v.row("only", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: 12.0, bottom: 6.0 } }) { mut v =>
-                say(mut v, "t", "Showing ${whitecell.record.counted(s.hunt.count(a), "finding", "findings")} of ${whitecell.record.thousands(s.hunt.groups.len())}.", 13.0, ui.FACE_REGULAR, soft())
+                say(mut v, "t", "Showing ${whitecell.domain.counted(s.hunt.count(a), "finding", "findings")} of ${whitecell.domain.thousands(s.hunt.groups.len())}.", 13.0, ui.FACE_REGULAR, soft())
                 push(mut v, "all", "Show all", .Plain, true, .Only(a))
             }
         }
         let drawn: u64 = 0
-        for a in whitecell.record.BY_ALARM {
+        for a in whitecell.domain.BY_ALARM {
             if s.only is .Some(want) && want != a { continue }
             let all = s.hunt.of_kind(a)
             let rows: Vec<u64> = []

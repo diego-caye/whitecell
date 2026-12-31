@@ -1,9 +1,9 @@
-namespace whitecell.record
+namespace whitecell.domain
 
-priv fn spot(id: u64, path: str, alarm: whitecell.engine.Alarm) -> whitecell.host.Spot {
-    whitecell.host.Spot {
+priv fn spot(id: u64, path: str, alarm: Alarm) -> Spot {
+    Spot {
         id, owner: .Github, masked: "ghp_…QtB1", path: path.clone(), line: 7, context: "token = [KEY]"
-        place: whitecell.engine.place_of(path), alarm, tracked: alarm is .Published, remote: if alarm is .Published { "https://github.com/ana/web" } else { "" }, sent: alarm is .Published
+        place: place_of(path), alarm, tracked: alarm is .Published, remote: if alarm is .Published { "https://github.com/ana/web" } else { "" }, sent: alarm is .Published
     }
 }
 
@@ -13,7 +13,7 @@ test "the same key in several files is one row, as urgent as its worst place" {
     h.take_event(.Key { spot: spot(1, "C:\\a\\x.log", .Loose) })
     h.take_event(.Key { spot: spot(0, "C:\\b\\.env", .Published) })
     assert h.groups.len() == 2 && h.spots.len() == 3
-    assert h.groups[0].spots.len() == 2 && h.groups[0].alarm == whitecell.engine.Alarm.Published
+    assert h.groups[0].spots.len() == 2 && h.groups[0].alarm == Alarm.Published
     assert h.count(.Published) == 1 && h.count(.Loose) == 1 && h.count(.Kept) == 0
     assert h.next_id() == 2
     let rows = h.of_kind(.Loose)
@@ -99,14 +99,14 @@ test "long paths keep the file name and never split a letter" {
 test "a kind of risk is one row, below leaked keys, and the report tells how to cure it" {
     let h = Hunt {}
     for i in 1..3u64 {
-        h.keep(whitecell.host.Spot {
+        h.keep(Spot {
             id: 5, owner: .NoTls, masked: "", path: "C:\\web\\$i.py", line: i, context: "requests.get(u, verify=False)"
             place: .Project, alarm: .Weak, tracked: true, remote: "https://github.com/ana/web", sent: true
         })
     }
     h.keep(spot(6, "C:\\a\\x.js", .Published))
     h.settle()
-    assert h.groups.len() == 2 && h.groups[1].spots.len() == 2 && h.groups[1].alarm == whitecell.engine.Alarm.Weak
+    assert h.groups.len() == 2 && h.groups[1].spots.len() == 2 && h.groups[1].alarm == Alarm.Weak
     let text = h.as_text("today")
     assert text.contains("[Weak spot] 2. Certificate checks turned off\n") && text.contains("Turn the check back on")
     assert h.sheet(h.unjudged(), "ana").contains("verify=False")

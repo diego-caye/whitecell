@@ -7,7 +7,7 @@ priv fn rest(args: Vec<str>, from: u64) -> Vec<str> {
     out
 }
 
-priv fn job(args: Vec<str>) -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+priv fn job(args: Vec<str>) -> u8 needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     if args.len() < 5 { return 2 }
     let out = args[2].clone()
     try {
@@ -17,9 +17,9 @@ priv fn job(args: Vec<str>) -> u8 needs { whitecell.host.Attributes, std.sys.Fs,
             let roots: Vec<str> = []
             let list = std.sys.Fs.read_text(args[4])?
             for line in list.lines() { if !line.is_empty() { roots.push(line.clone()) } }
-            whitecell.host.hunt(YOU, roots, out, std.num.parse_u64(args[5])?, std.num.parse_u64(args[6])?, parent)?
+            whitecell.app.hunt(YOU, roots, out, std.num.parse_u64(args[5])?, std.num.parse_u64(args[6])?, parent)?
         } else {
-            whitecell.host.run_script(args[4], rest(args, 5), out, parent)?
+            whitecell.adapters.run_script(args[4], rest(args, 5), out, parent)?
         }
         0
     } catch {
@@ -30,7 +30,7 @@ priv fn job(args: Vec<str>) -> u8 needs { whitecell.host.Attributes, std.sys.Fs,
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, whitecell.host.Attributes } {
+    provide { ui.WindowHost, std.sys.Host, std.tasks.PoolTasks, whitecell.adapters.Attributes, whitecell.adapters.LiveCloud, whitecell.adapters.LiveJobs } {
         let args = std.os.args()
         if args.len() > 0 && args[0] == "--job" { return job(args) }
         open(args)

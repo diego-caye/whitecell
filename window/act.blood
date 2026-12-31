@@ -1,0 +1,197 @@
+/// What each action of the user does, and the life of the window.
+namespace whitecell_window
+
+priv fn begin_hunt(mut s: State) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
+    if s.typed.trim() != "" {
+        s.hunt.add(s.typed.clone())
+        s.typed = ""
+    }
+    let missing = ""
+    for t in s.hunt.targets { if !(std.sys.Fs.exists(t) ?? false) { missing = t.clone() } }
+    if missing != "" { s.notice = "There is nothing at $missing"; return }
+    if s.hunt.targets.len() == 0 { s.notice = "Choose first what to check."; return }
+    s.crashes = 0
+    s.when = ""
+    s.screen = .Findings
+    s.hunt = whitecell.domain.Hunt { targets: s.hunt.targets.clone(), who: YOU, at: std.time.wall_ns() / 1000000000 }
+    s.began = std.sys.Clock.now()
+    s.check = ""
+    s.choosing = false
+    s.only = .None
+    s.open = Set.new()
+    s.left_out = Set.new()
+    start_hunt(mut s, 0)
+}
+
+priv fn save(mut s: State) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } {
+    let when = whitecell.app.moment(s.hunt.at)
+    let dir = whitecell.app.join(whitecell.app.home(), "reports")
+    let path = whitecell.app.join(dir, "checkup-${when.replace(":", "-").replace(" ", "_")}.txt")
+    let ok = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(path, s.hunt.as_text(when))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if ok {
+        s.notice = "Report saved in $path"
+        s.notice_ok = true
+        whitecell.adapters.reveal(path)
+    } else { s.notice = "The report could not be saved in $dir" }
+}
+
+/// Goes to a part of the window and prepares it.
+priv fn go(mut s: State, to: Screen) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env } {
+    s.screen = to
+    s.told = ""
+    s.copied = ""
+    s.wipe()
+    s.way = s.choice.way.clone()
+    look_for_key(mut s)
+    if to is .Claude || to is .Send { if s.code == "" && s.task is .Idle { ask_script(mut s, .Look, "look", []) } }
+}
+
+/// Applies one action of the user or the clock.
+pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
+    let quiet = msg is .Tick || msg is .Look
+    if !quiet {
+        s.notice = ""
+        s.notice_ok = false
+    }
+    if !quiet && !(msg is .Forget) { s.forgetting = false }
+    let before = s.serial
+    match move msg {
+        .Home => if !s.busy() { s.hunt.add(std.sys.Env.var("USERPROFILE") ?? "") }
+        .Pick => if !s.busy() { let _ = launch(mut s, .Folder, "script", ["pick.ps1", "-ParentId", "${std.sys.Process.pid()}"], "") }
+        .Type { text } => s.typed = text
+        .AddTyped => if !s.busy() {
+            if std.sys.Fs.exists(s.typed.trim().replace("\"", "")) ?? false {
+                s.hunt.add(s.typed.clone())
+                s.typed = ""
+            } else { s.notice = "There is nothing at ${s.typed.trim()}" }
+        }
+        .Drop(i) => if !s.busy() && i < s.hunt.targets.len() { let _ = try s.hunt.targets.remove(i) }
+        .Start => if !s.busy() { begin_hunt(mut s) }
+        .Again => if !s.busy() {
+            // The places stay chosen; the results stay in the list of earlier check-ups.
+            s.hunt = whitecell.domain.Hunt { targets: s.hunt.targets.clone() }
+            s.check = ""
+            s.choosing = true
+            s.screen = .Findings
+        }
+        .Repeat => if !s.busy() { begin_hunt(mut s) }
+        .AllPasts => s.all_pasts = !s.all_pasts
+        .Stop => if s.busy() {
+            whitecell.app.Jobs.stop(s.pid)
+            let task = s.task
+            clean_up(mut s)
+            look_for_key(mut s)
+            if task is .Hunt {
+                end_hunt(mut s)
+                s.notice = "Stopped. The results are incomplete."
+            } else if task is .SignIn || task is .Test || task is .SaveKey {
+                s.told = "Cancelled."
+                s.told_ok = true
+            } else if task is .Ask { s.notice = "Cancelled. Claude may already have received the text." }
+        }
+        .Tick => {
+            if tick(mut s) { cmds.after(std.time.millis(PACE_MS), .Tick) }
+            return
+        }
+        .Look => {
+            s.now = std.time.wall_ns() / 1000000000
+            look_around(mut s)
+            if s.eager {
+                s.eager = false
+                begin_hunt(mut s)
+            }
+        }
+        .Only(a) => s.only = if s.only == Option<whitecell.domain.Alarm>.Some(a) { .None } else { .Some(a) }
+        .Open(i) => if s.open.contains(i) { let _ = s.open.remove(i) } else { let _ = s.open.insert(i) }
+        .Reveal(i) => if i < s.hunt.spots.len() { whitecell.adapters.reveal(s.hunt.spots[i].path) }
+        .OpenPage { page } => whitecell.adapters.open_page(page)
+        .Save => save(mut s)
+        .Go(to) => go(mut s, to)
+        .Way { way } => if !s.busy() {
+            if way == "code" || s.has_key { s.choice.way = way.clone() }
+            s.way = way
+            s.told = ""
+            s.models = []
+            s.wipe()
+            keep_choice(s)
+        }
+        .Model { name } => {
+            if s.choice.way == "api" { s.choice.key_model = name } else { s.choice.plan_model = name }
+            keep_choice(s)
+        }
+        .SignIn => if !s.busy() { ask_script(mut s, .SignIn, "signin", []) }
+        .Test => if !s.busy() { ask_script(mut s, .Test, "test", []) }
+        .SaveKey => if !s.busy() { save_key(mut s) }
+        .Forget => if !s.busy() {
+            if s.forgetting {
+                let _ = try std.sys.Fs.remove(whitecell.app.key_file())
+                look_for_key(mut s)
+                if !s.has_key {
+                    s.choice.way = "code"
+                    keep_choice(s)
+                }
+                s.told_ok = !s.has_key
+                s.told = if s.has_key { "The key could not be deleted." } else { "Key deleted from this computer. To stop it for good, delete it on Anthropic's page too." }
+            } else { s.forgetting = true }
+        }
+        .Edit { which, change } => {
+            let odd = match which {
+                .Key => edit_secret(mut s.key, change)
+                .Password => edit_secret(mut s.password, change)
+                .Again => edit_secret(mut s.again, change)
+            }
+            if odd {
+                s.told = "Only plain letters, numbers and signs: no accents."
+                s.told_ok = false
+            }
+        }
+        .LeaveOut(i) => if s.left_out.contains(i) { let _ = s.left_out.remove(i) } else { let _ = s.left_out.insert(i) }
+        .Send => if !s.busy() { send(mut s) }
+        .See { path } => if !s.busy() {
+            show_check(mut s, path)
+            s.screen = .Findings
+        }
+        .Copy { text } => {
+            whitecell.adapters.copy(text)
+            s.copied = text
+        }
+    }
+    if s.serial != before && !(s.task is .Idle) { cmds.after(std.time.millis(PACE_MS), .Tick) }
+}
+
+/// Opens the window with nothing chosen, or with what was dragged onto the program's icon.
+pub fn open(chosen: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
+    sweep()
+    let s = State {}
+    for path in chosen { s.hunt.add(path) }
+    s.eager = s.hunt.targets.len() > 0
+    s.commands = whitecell.app.join(whitecell.app.join(whitecell.app.home(), "bin"), "whitecell.exe")
+    s.user = std.sys.Env.var("USERNAME") ?? ""
+    s.now = std.time.wall_ns() / 1000000000
+    load_choice(mut s)
+    look_for_key(mut s)
+    if s.choice.way == "api" && !s.has_key { s.choice.way = "code" }
+    look_around(mut s)
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.font(HEAD, "Bahnschrift", 2)
+    r.font(FIGURE, "Bahnschrift", 0)
+    let spec = ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: 1120.0, h: 740.0 }, min: .Some(ui.Size { w: 900.0, h: 620.0 }), toolbar: .Unified { sidebar_w: RAIL } }
+        theme: .Light
+    }
+    while r.next(
+        mut s,
+        { _s, mut sh =>
+            sh.window_with(ui.app.MAIN, "WhiteCell", spec)
+            sh.every("look", std.time.millis(1000), .Look)
+        },
+        { _w, s, mut v => draw(s, mut v) },
+        { mut s, move msg, mut cmds => act(mut s, move msg, mut cmds) },
+    ) {}
+    if r.open_error_count() > 0 { 2 } else { 0 }
+}

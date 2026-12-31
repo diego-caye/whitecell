@@ -60,43 +60,43 @@ priv fn answer_with<T: std.Json>(x: T) -> std.json.Value {
 }
 
 /// Runs a tool, or `None` if there is no such tool.
-priv fn use_tool(t: Talk, name: str, args: std.json.Value) -> Option<std.json.Value> needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+priv fn use_tool(t: Talk, name: str, args: std.json.Value) -> Option<std.json.Value> needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     if name == "check_files" {
         let given: Vec<str> = []
         if args.get_view("paths") is .Some(list) {
             for i in 0..list.len() { if list.at_view(i) is .Some(p) { given.push(p.as_str() ?? "") } }
         }
-        let (roots, missing) = whole_paths(given)
+        let (roots, missing) = whitecell.app.whole_paths(given)
         if missing != "" { return .Some(sorry("There is nothing at $missing")) }
         if roots.len() == 0 { return .Some(sorry("Give at least one file or folder in paths.")) }
         let limit = number_at(args, "limit", LIST)
-        let path = whitecell.record.new_check()
-        if whitecell.record.run_check(t.client, roots, path) is .Some(h) { return .Some(answer_with(report(h, check_name(path), "", 1, limit))) }
+        let path = whitecell.app.new_check()
+        if whitecell.app.run_check(t.client, roots, path) is .Some(h) { return .Some(answer_with(report(h, whitecell.app.check_name(path), "", 1, limit))) }
         return .Some(sorry("The check-up could not be finished."))
     }
     if name != "list_findings" && name != "explain_finding" && name != "judge_finding" { return .None }
-    let path = match find_check(word_at(args, "check")) {
+    let path = match whitecell.app.find_check(word_at(args, "check")) {
         .Some(p) => p
         .None => return .Some(sorry("There is no such check-up. Start one with check_files."))
     }
-    let h = match whitecell.record.load_check(path) {
+    let h = match whitecell.app.load_check(path) {
         .Some(got) => got
         .None => return .Some(sorry("That check-up cannot be read."))
     }
     if !h.done { return .Some(sorry("That check-up has not ended.")) }
-    if name == "list_findings" { return .Some(answer_with(report(h, check_name(path), word_at(args, "urgency"), number_at(args, "from", 1), number_at(args, "limit", LIST)))) }
+    if name == "list_findings" { return .Some(answer_with(report(h, whitecell.app.check_name(path), word_at(args, "urgency"), number_at(args, "from", 1), number_at(args, "limit", LIST)))) }
     let n = number_at(args, "n", 0)
     if n == 0 || n > h.groups.len() { return .Some(sorry("That check-up has findings 1 to ${h.groups.len()}.")) }
     if name == "explain_finding" { return .Some(answer_with(finding(h, n - 1, std.u64.MAX))) }
-    let j = whitecell.record.Judged { by: t.client.clone(), verdict: word_at(args, "verdict"), hurry: word_at(args, "hurry"), reason: word_at(args, "reason") }
+    let j = whitecell.domain.Judged { by: t.client.clone(), verdict: word_at(args, "verdict"), hurry: word_at(args, "hurry"), reason: word_at(args, "reason") }
     if !h.judge(n, j.clone()) { return .Some(sorry("verdict is real, example or unknown, and hurry is now, soon or no_rush.")) }
-    if (try whitecell.record.add_note(path, n, j)).ok() is .None { return .Some(sorry("The opinion could not be saved.")) }
+    if (try whitecell.app.add_note(path, n, j)).ok() is .None { return .Some(sorry("The opinion could not be saved.")) }
     .Some(told(.Null, "Noted on finding $n. The user can see it in the WhiteCell window.", false))
 }
 
 /// A name for people from the one a program gives itself: `claude-code` is `Claude Code`.
 pub fn client_name(given: str) -> str {
-    let clean = whitecell.engine.tidy(given, 40).trim()
+    let clean = whitecell.domain.tidy(given, 40).trim()
     if clean == "" { return "An AI" }
     if clean == "claude-code" { return "Claude Code" }
     if clean == "claude-ai" { return "Claude" }
@@ -126,7 +126,7 @@ priv fn complete(result: std.json.Value, lasting: bool) -> std.json.Value {
 }
 
 /// Answers one message, or `""` when it needs no answer.
-pub fn answer(mut t: Talk, line: str) -> str needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+pub fn answer(mut t: Talk, line: str) -> str needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     let m = match move try std.json.Value.parse(line) {
         .Ok(v) => v
         .Err(_) => return refuse(.Null, -32700, "This is not JSON.", .Null)
@@ -162,14 +162,14 @@ pub fn answer(mut t: Talk, line: str) -> str needs { whitecell.host.Attributes, 
         let args = if params.get_view("arguments") is .Some(v) { v.to_owned() } else { std.json.Value.Null }
         return match use_tool(t, name, args) {
             .Some(result) => reply(id, if today { complete(result, false) } else { result })
-            .None => refuse(id, -32602, "Unknown tool: ${whitecell.engine.tidy(name, 60)}", .Null)
+            .None => refuse(id, -32602, "Unknown tool: ${whitecell.domain.tidy(name, 60)}", .Null)
         }
     }
-    refuse(id, -32601, "There is no ${whitecell.engine.tidy(method, 60)} here.", .Null)
+    refuse(id, -32601, "There is no ${whitecell.domain.tidy(method, 60)} here.", .Null)
 }
 
 /// Serves until the other side closes.
-pub fn serve() -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+pub fn serve() -> u8 needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let t = Talk {}
     let held = std.bytes.Bytes.new()
     loop {

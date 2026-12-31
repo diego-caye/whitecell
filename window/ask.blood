@@ -198,7 +198,7 @@ pub fn send_screen(s: State, mut v: ui.View<Msg>) {
     v.row("do", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         if own && s.code == "missing" || own && s.code == "signed out" || !own && !s.has_key { push(mut v, "set", "Set up Claude first", .Main, !s.busy(), .Go(.Claude)) }
         else if s.task is .Ask { push(mut v, "stop", "Cancel question", .Plain, true, .Stop) }
-        else { push(mut v, "send", "Send ${whitecell.record.counted(going, "finding", "findings")}", .Main, !s.busy() && going > 0 && (own || s.password.value != ""), .Send) }
+        else { push(mut v, "send", "Send ${whitecell.domain.counted(going, "finding", "findings")}", .Main, !s.busy() && going > 0 && (own || s.password.value != ""), .Send) }
         push(mut v, "back", "Back to the findings", .Quiet, true, .Go(.Findings))
         if s.task is .Ask { say(mut v, "w", "Claude is reading them. It can take a couple of minutes.", 13.0, ui.FACE_SEMIBOLD, ink()) }
     }

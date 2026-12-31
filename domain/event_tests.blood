@@ -1,0 +1,11 @@
+namespace whitecell.domain
+
+test "what a key search tells survives the trip through a line of text" {
+    let spot = Spot {
+        id: 3, owner: .Github, masked: "ghp_…QtB1", path: "C:\\Año\\\"x\".env", line: 9, context: "a=[KEY]"
+        place: .Settings, alarm: .Published, tracked: true, remote: "https://github.com/ana/web.git", sent: true
+    }
+    for e in [KeyEvent.Key { spot }, KeyEvent.Read { files: 1, bytes: 2 }, KeyEvent.Finish { ms: 3 }] {
+        assert decode<KeyEvent>(std.json.encode(e)) == Option<KeyEvent>.Some(e.clone())
+    }
+}

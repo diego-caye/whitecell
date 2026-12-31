@@ -43,7 +43,7 @@ test "the layers fill the tube and none is too thin for its name" {
 test "what was left out is not sent" {
     let s = State {}
     for i in 0..3u64 {
-        s.hunt.keep(whitecell.host.Spot {
+        s.hunt.keep(whitecell.domain.Spot {
             id: i, owner: .Github, masked: "ghp_…QtB1", path: "C:\\a\\$i.txt", line: 1, context: "[KEY]"
             place: .Project, alarm: .Loose, tracked: false, remote: "", sent: false
         })

@@ -1,5 +1,5 @@
 /// What the place of a file says about a key in it, and which files are worth reading at all.
-namespace whitecell.engine
+namespace whitecell.domain
 
 /// `Store` is where a program keeps its own session on purpose.
 @derive(Copy, Eq, Show, std.Json)

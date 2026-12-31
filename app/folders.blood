@@ -1,0 +1,24 @@
+/// The folders of the program.
+namespace whitecell.app
+
+/// A path the user chose in a dialog.
+@derive(Eq, Show, std.Json)
+pub struct Chosen { pub path: str }
+
+/// Joins with this system's separator.
+pub fn join(base: str, child: str) -> str { std.path.join_in(std.path.host_flavor(), base, child) }
+
+/// The folder the program runs from.
+pub fn home() -> str needs { std.sys.Process } {
+    let me = std.sys.Process.self_path() ?? ""
+    std.path.parent_in(std.path.host_flavor(), me) ?? "."
+}
+
+/// Where the program keeps what is its own.
+pub fn data_dir() -> str needs { std.sys.Env } { join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "WhiteCell") }
+
+/// Where jobs leave their files.
+pub fn work_dir() -> str needs { std.sys.Env } { join(data_dir(), "work") }
+
+/// Where `claude.ps1` keeps the encrypted API key.
+pub fn key_file() -> str needs { std.sys.Env } { join(data_dir(), "claude-key.bin") }

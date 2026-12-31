@@ -22,7 +22,7 @@ pub fn blood() -> ui.Color { rgb(0xb0142f) }
 pub fn well() -> ui.Color { rgb(0x23704a) }
 
 /// The colour of each layer of the sample.
-pub fn tone(a: whitecell.engine.Alarm) -> ui.Color {
+pub fn tone(a: whitecell.domain.Alarm) -> ui.Color {
     match a {
         .Published => blood()
         .Loose => rgb(0xe2643f)

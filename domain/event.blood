@@ -1,0 +1,93 @@
+/// What a check-up says while it goes on. Kept in a file, it is the check-up itself.
+namespace whitecell.domain
+
+/// What a check-up tells, one line each. A saved check-up is a file of these.
+@derive(Eq, Show, std.Json)
+pub enum KeyEvent {
+    /// Who asked for it, when in seconds since 1970, and the process that does it.
+    Began { who: str, at: i64, pid: u64, roots: Vec<str> }
+    /// Files found so far. `ready` once there will be no more.
+    Found { files: u64, ready: bool }
+    Read { files: u64, bytes: u64 }
+    Key { spot: Spot }
+    /// Files that could not be opened, files left out for being too long and files only in the cloud.
+    Skipped { unread: u64, big: u64, away: u64 }
+    Finish { ms: u64 }
+    /// What an AI thinks of a finding, by its number once the check-up ends, and of all of them.
+    Note { by: str, n: u64, verdict: str, hurry: str, reason: str }
+    Sum { by: str, text: str }
+    /// How many findings of the check-up done at `at` over the same places are gone.
+    Since { at: i64, cured: u64 }
+}
+
+/// One finding in one file. `id` is the same for the same key, or kind of risk, in another file, and for all the sessions
+/// of one file. It is only a count: it says nothing about the key.
+@derive(Eq, Show, std.Json)
+pub struct Spot {
+    pub id: u64
+    pub owner: Owner
+    pub masked: str
+    pub path: str
+    pub line: u64
+    pub context: str
+    pub place: Place
+    pub alarm: Alarm
+    /// Whether git keeps the file, the server its project goes to, or `""`, and whether anything was sent there yet.
+    pub tracked: bool
+    pub remote: str
+    /// Check-ups kept by older versions do not say it.
+    pub sent: bool = true
+}
+
+/// Whether git sends the file to a server.
+pub fn Spot.is_shared(s: Spot) -> bool { s.tracked && s.remote != "" }
+
+/// Gives out the numbers of the keys, from `first` on.
+pub struct Numbers { priv first: u64, priv met: Map<str, u64> = Map.new() }
+
+pub fn numbers_from(first: u64) -> Numbers { Numbers { first } }
+
+/// The number of a key or kind of risk: the same one each time it is met again.
+pub fn Numbers.of(mut n: Numbers, h: Hit, path: str) -> u64 {
+    // A program writes down a new session each time it opens.
+    let same = if h.owner is .Session { "sessions of $path" } else { h.value.clone() }
+    if n.met.lookup(same) is .Some(old) { return old }
+    let id = n.first + n.met.len()
+    n.met.insert(same, id)
+    id
+}
+
+/// Puts a check-up together from its events. One that was cut short has whatever it got to say.
+pub fn from_events(text: str) -> Hunt {
+    let h = Hunt {}
+    for line in text.lines() {
+        if decode<KeyEvent>(line) is .Some(e) {
+            h.take_event(e.clone())
+            if h.finished && !h.done { h.settle() }
+        }
+    }
+    h
+}
+
+/// The same check-up as events, for `from_events`.
+pub fn Hunt.events(h: Hunt) -> str {
+    let all: Vec<KeyEvent> = [
+        .Began { who: h.who.clone(), at: h.at, pid: h.pid, roots: h.targets.clone() }
+        .Found { files: h.files, ready: true }
+    ]
+    for s in h.spots { all.push(.Key { spot: s.clone() }) }
+    all.push(.Read { files: h.read, bytes: h.bytes })
+    all.push(.Skipped { unread: h.unread + h.lost, big: h.big, away: h.away })
+    all.push(.Finish { ms: h.took_ms })
+    for i in 0..h.groups.len() {
+        if h.groups[i].judged is .Some(j) { all.push(.Note { by: j.by.clone(), n: i + 1, verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() }) }
+    }
+    if h.summary != "" { all.push(.Sum { by: "", text: h.summary.clone() }) }
+    if h.since > 0 { all.push(.Since { at: h.since, cured: h.cured }) }
+    let out = ""
+    for e in all {
+        out.push(std.json.encode(e))
+        out.push("\n")
+    }
+    out
+}

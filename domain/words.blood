@@ -1,10 +1,10 @@
 /// Numbers, sizes, times and paths as people read them.
-namespace whitecell.record
+namespace whitecell.domain
 
 /// Shortens a path in the middle, keeping its start and the file name.
 pub fn short(path: str, max: u64) -> str {
     if path.len() <= max { return path.clone() }
-    let name = whitecell.engine.leaf(path)
+    let name = leaf(path)
     if name.len() + 8 >= max {
         let cut = name.floor_char_boundary(max - 3)
         return "${name[..cut]}..."
@@ -41,12 +41,4 @@ pub fn seconds_text(ms: u64) -> str {
     if tenths < 100 { return "${tenths / 10}.${tenths % 10} seconds" }
     if tenths < 1200 { return "${tenths / 10} seconds" }
     "${tenths / 600} minutes"
-}
-
-/// A moment, in seconds since 1970, as `2026-12-31 18:05` in local time.
-pub fn moment(at: i64) -> str needs { std.sys.Clock } {
-    let wall = std.time.Timestamp { ns: at * 1000000000 }
-    let full = try { "${std.time.local(wall)?}" } catch { std.sys.IoError { .. } => std.time.format_rfc3339(wall) }
-    let short: view str = full[..16]
-    short.to_owned().replace("T", " ")
 }

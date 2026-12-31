@@ -1,5 +1,5 @@
 /// What each finding means and how to cure it.
-namespace whitecell.engine
+namespace whitecell.domain
 
 /// `page` is where a key is changed or a risk explained, or `""` when that depends on whose it is.
 pub struct Advice { pub name: str, pub page: str, pub fix: str }

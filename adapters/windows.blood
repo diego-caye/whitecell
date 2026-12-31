@@ -1,0 +1,82 @@
+/// The real side of the ports, and other errands for Windows.
+namespace whitecell.adapters
+
+/// Asks Windows what kind of file a path is, without opening it.
+pub shareable extern service Attributes {
+    fn of(@ptr name: [u16]) -> u32 = "GetFileAttributesW"
+}
+
+pub layer LiveCloud: whitecell.app.Cloud needs { Attributes } {
+    fn is_away(path: str) -> bool {
+        let flags = Attributes.of(std.sys.utf8_to_utf16_nul(path))
+        // Offline, recall on open and recall on data access.
+        flags != 0xffff_ffffu32 && flags & 0x0044_1000u32 != 0u32
+    }
+}
+
+pub layer LiveJobs: whitecell.app.Jobs needs { std.sys.Process, std.sys.Env } {
+    fn start(args: Vec<str>, typed: str) -> u64 {
+        let me = (try std.sys.Process.self_path()).ok() ?? ""
+        if me == "" { return 0 }
+        let cmd = std.sys.command(me)
+        cmd.args = args.clone()
+        run_apart(cmd, typed)
+    }
+    fn is_alive(pid: u64) -> bool { (try std.sys.Process.kill(pid, 0)).ok() is .Some(_) }
+    fn stop(pid: u64) {
+        let cmd = std.sys.command("${system()}\\taskkill.exe")
+        cmd.args = ["/PID", "$pid", "/T", "/F"]
+        cmd.timeout_ns = 5000000000
+        let _ = try std.sys.Process.run_status(cmd)
+        if (try std.sys.Process.kill(pid, 0)).ok() is .Some(_) { let _ = try std.sys.Process.kill(pid, 9) }
+    }
+}
+
+priv fn windows() -> str needs { std.sys.Env } { std.sys.Env.var("SystemRoot") ?? "C:\\Windows" }
+priv fn system() -> str needs { std.sys.Env } { "${windows()}\\System32" }
+
+/// Lets a child run on its own and answers its process id, or `0` when that was not possible.
+priv fn let_go(move child: std.sys.IoChild) -> u64 needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(pid) => pid.to_u64()
+        .Err(e) => {
+            let std.sys.IoDetachError { child: stuck, error: _ } = move e
+            std.sys.IoChild.abort(move stuck)
+            0
+        }
+    }
+}
+
+/// Starts a hidden program on its own, giving it `typed` on its standard input. Answers its process id, or `0`.
+priv fn run_apart(cmd: std.sys.Command, typed: str) -> u64 needs { std.sys.Process } {
+    try {
+        let options = std.sys.SpawnOptions {
+            stdin: if typed == "" { .Null } else { .Pipe }, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true
+        }
+        let child = std.sys.spawn_io(cmd, options)?
+        if typed != "" {
+            let _ = try std.sys.IoChild.write_all(mut child, typed)
+            std.sys.IoChild.close_stdin(mut child)
+        }
+        let_go(move child)
+    } catch { std.sys.IoError { .. } => 0 }
+}
+
+/// Shows a file selected in the Windows Explorer, without opening it.
+pub fn reveal(path: str) needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command("${windows()}\\explorer.exe")
+    // File names cannot contain quotes on Windows, so this cannot be broken out of.
+    let shown = path.replace("/", "\\").replace("\"", "")
+    cmd.raw_win_args = .Some("/select,\"$shown\"")
+    let _ = run_apart(cmd, "")
+}
+
+/// Opens a page in the user's browser. Only addresses written in this program get here.
+pub fn open_page(page: str) needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command("${system()}\\rundll32.exe")
+    cmd.args = ["url.dll,FileProtocolHandler", page.clone()]
+    let _ = run_apart(cmd, "")
+}
+
+/// Puts text in the clipboard.
+pub fn copy(text: str) needs { std.sys.Process, std.sys.Env } { let _ = run_apart(std.sys.command("${system()}\\clip.exe"), text) }

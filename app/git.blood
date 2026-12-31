@@ -1,5 +1,5 @@
 /// What git knows about a file, read from its own folder without running git.
-namespace whitecell.host
+namespace whitecell.app
 
 /// Whether git keeps a file, the server its project goes to, or `""`, and whether that server has had
 /// anything from the project yet.
@@ -67,7 +67,7 @@ priv fn repo_root(path: str, mut known: Map<str, str>) -> str needs { std.sys.Fs
     let walked: Vec<str> = []
     let found = ""
     while dir != "" {
-        let key = same_path(dir)
+        let key = whitecell.domain.same_path(dir)
         if known.lookup(key) is .Some(answer) { found = answer; break }
         walked.push(key)
         if git_folder(dir) is .Some(_) { found = dir.clone(); break }
@@ -84,7 +84,7 @@ pub fn Projects.ask(mut p: Projects, path: str) -> Tracked needs { std.sys.Fs } 
     let nothing = Tracked { kept: false, remote: "", sent: false }
     let root = repo_root(path, mut p.roots)
     if root == "" { return nothing }
-    let key = same_path(root)
+    let key = whitecell.domain.same_path(root)
     if !p.lists.contains(key) {
         if git_folder(root) is .Some(g) {
             p.lists.insert(key.clone(), std.sys.Fs.read(join(g.own, "index")) ?? [])

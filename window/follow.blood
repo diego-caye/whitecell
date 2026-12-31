@@ -1,0 +1,226 @@
+/// Starts background jobs, follows what they write and recovers when one dies. Also watches what other programs do
+/// with WhiteCell, so the window can show it as it happens.
+namespace whitecell_window
+
+priv const PACE_MS: i64 = 100
+/// The most a single tick reads, so a fast job cannot freeze the window.
+priv const TICK_BYTES: u64 = 2097152
+priv const MAX_CRASHES: u64 = 20
+
+/// Starts this same program as a hidden job. Answers whether it started.
+priv fn launch(mut s: State, task: Task, kind: str, args: Vec<str>, typed: str) -> bool needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env } {
+    if s.task is .Look {
+        whitecell.app.Jobs.stop(s.pid)
+        clean_up(mut s)
+    }
+    s.serial += 1
+    let dir = whitecell.app.work_dir()
+    let mine = std.sys.Process.pid()
+    let out = whitecell.app.join(dir, "$mine-${s.serial}.jsonl")
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    let all: Vec<str> = ["--job", kind.clone(), out.clone(), "$mine"]
+    for a in args { all.push(a.clone()) }
+    let started = whitecell.app.Jobs.start(all, typed)
+    if started == 0 {
+        s.notice = "The background job could not be started."
+        return false
+    }
+    s.task = task
+    s.pid = started
+    s.out = out
+    s.read_to = 0
+    s.tail = ""
+    s.silent = 0
+    true
+}
+
+priv fn clean_up(mut s: State) needs { std.sys.Fs } {
+    if s.out != "" {
+        let _ = try std.sys.Fs.remove(s.out)
+        for extra in ["list", "part"] { let _ = try std.sys.Fs.remove("${s.out}.$extra") }
+    }
+    s.out = ""
+    s.pid = 0
+    s.task = .Idle
+}
+
+/// Writes what the next job needs to read. Answers its path, or `None` after telling the user.
+priv fn hand_over(mut s: State, text: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let next = s.serial + 1
+    let list = whitecell.app.join(whitecell.app.work_dir(), "${std.sys.Process.pid()}-$next.jsonl.list")
+    try {
+        std.sys.Fs.make_dir_all(whitecell.app.work_dir())?
+        std.sys.write_text(list, text)?
+        Option<str>.Some(list)
+    } catch {
+        std.sys.IoError { .. } => {
+            s.notice = "The job could not be prepared: Windows does not allow writing in the WhiteCell folder."
+            .None
+        }
+    }
+}
+
+priv fn start_hunt(mut s: State, skip: u64) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env } {
+    let text = ""
+    for t in s.hunt.targets { text.push(t); text.push("\n") }
+    if hand_over(mut s, text) is .Some(list) {
+        let _ = launch(mut s, .Hunt, "keys", [list, "$skip", "${s.hunt.next_id()}"], "")
+    }
+}
+
+/// A check-up died: go on after the files it was reading and say how many those were.
+priv fn recover_hunt(mut s: State) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
+    clean_up(mut s)
+    s.crashes += 1
+    let next = s.hunt.read + whitecell.app.BATCH
+    if !s.hunt.ready || s.crashes > MAX_CRASHES {
+        end_hunt(mut s)
+        s.notice = "The check-up stopped before the end. The results are incomplete."
+        return
+    }
+    if next > s.hunt.files { next = s.hunt.files }
+    s.hunt.lost += next - s.hunt.read
+    s.hunt.read = next
+    start_hunt(mut s, next)
+}
+
+/// Puts the findings in order and keeps the check-up, so it can be seen again and other programs can ask about it.
+priv fn end_hunt(mut s: State) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
+    s.hunt.settle()
+    s.hunt.who = YOU
+    s.hunt.took_ms = (std.sys.Clock.now() - s.began) / 1000000
+    s.open = Set.new()
+    let path = whitecell.app.new_check()
+    let _ = whitecell.app.recall(mut s.hunt, path)
+    if (try whitecell.app.save_check(s.hunt, path)).ok() is .Some(_) {
+        s.check_size = size_of(path)
+        s.check = path
+    }
+    look_around(mut s)
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.len } else { 0 }
+}
+
+/// Shows a check-up that was kept.
+priv fn show_check(mut s: State, path: str) needs { std.sys.Fs, std.sys.Clock } {
+    if whitecell.app.load_check(path) is .Some(h) {
+        let same = s.check == path
+        s.when = whitecell.app.moment(h.at)
+        s.hunt = h
+        s.check = path.clone()
+        s.check_size = size_of(path)
+        s.choosing = false
+        if !same {
+            s.only = .None
+            s.open = Set.new()
+            s.left_out = Set.new()
+        }
+    } else { s.notice = "That check-up cannot be read any more." }
+}
+
+/// Reads again the check-ups that changed. Follows one from another program when the window has nothing better to show.
+pub fn look_around(mut s: State) needs { std.sys.Fs, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
+    let seen: Vec<Past> = []
+    for path in whitecell.app.list_checks() {
+        let size = size_of(path)
+        let kept = false
+        for p in s.pasts {
+            if p.path == path && p.size == size && (p.done || !p.alive) {
+                seen.push(Past { path: path.clone(), size, who: p.who.clone(), when: p.when.clone(), roots: p.roots.clone(), brief: p.brief.clone(), asked: p.asked, done: p.done, alive: p.alive })
+                kept = true
+            }
+        }
+        if kept { continue }
+        if whitecell.app.load_check(path) is .Some(h) {
+            let asked = false
+            for g in h.groups { if g.judged is .Some(_) { asked = true } }
+            seen.push(Past { path: path.clone(), size, who: h.who.clone(), when: whitecell.app.moment(h.at), roots: h.targets.clone(), brief: h.brief(), asked, done: h.done, alive: !h.done && whitecell.app.Jobs.is_alive(h.pid) })
+        }
+    }
+    let first = s.pasts.len() == 0
+    let newest = if s.pasts.len() > 0 { s.pasts[0].path.clone() } else { "" }
+    s.pasts = seen
+    if s.busy() && s.task is .Hunt { return }
+    // The one on show grew: another program found more or left its opinion.
+    if s.check != "" && size_of(s.check) != s.check_size && !s.choosing { show_check(mut s, s.check.clone()); return }
+    if s.pasts.len() == 0 || s.pasts[0].path == newest || first || s.pasts[0].who == YOU || s.task is .Ask { return }
+    let watching = s.check == newest && s.hunt.who != YOU
+    if s.choosing || watching { show_check(mut s, s.pasts[0].path.clone()) }
+}
+
+/// Reads what the job wrote since the last look.
+priv fn read_new(mut s: State) -> Vec<str> needs { std.sys.Fs } {
+    let fresh = std.bytes.Bytes.new()
+    let got = try {
+        let fd = std.sys.Fs.open(s.out, std.sys.OpenHow.Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.read_at(fd, s.read_to, TICK_BYTES, mut fresh)?
+    } catch { std.sys.IoError { .. } => 0 }
+    if got == 0 { return [] }
+    // Stop at the last whole line, so a letter of several bytes is never cut in half.
+    let bytes: [u8] = fresh
+    let end = got
+    while end > 0 && bytes[end - 1] != '\n' { end -= 1 }
+    if end == 0 { return [] }
+    s.read_to += end
+    s.lines(std.text.from_utf8_lossy(bytes[0..end]))
+}
+
+/// Looks at the job's progress. Answers whether to look again soon.
+pub fn tick(mut s: State) -> bool needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
+    if s.task is .Idle { return false }
+    let running = whitecell.app.Jobs.is_alive(s.pid)
+    let lines = read_new(mut s)
+    let task = s.task
+    if task is .Hunt {
+        for line in lines {
+            // Who asked and when is already known, and a run that goes on after a crash would change it.
+            if whitecell.domain.decode<whitecell.domain.KeyEvent>(line) is .Some(e) && !(e is .Began { .. }) { s.hunt.take_event(e.clone()) }
+        }
+        if s.hunt.finished {
+            clean_up(mut s)
+            end_hunt(mut s)
+            return false
+        }
+        if !running && lines.len() == 0 {
+            recover_hunt(mut s)
+            return s.busy()
+        }
+        return true
+    }
+    // The other jobs write their whole answer at once.
+    if lines.len() == 0 {
+        if running { return true }
+        s.silent += 1
+        if s.silent < 3 { return true }
+        clean_up(mut s)
+        look_for_key(mut s)
+        s.told = "That did not finish. Check that the scripts folder is next to WhiteCell.exe and try again."
+        s.told_ok = false
+        s.notice = s.told.clone()
+        return false
+    }
+    clean_up(mut s)
+    for line in lines {
+        if task is .Folder {
+            if whitecell.domain.decode<whitecell.app.Chosen>(line) is .Some(c) { s.hunt.add(c.path) }
+        } else if whitecell.domain.decode<Reply>(line) is .Some(r) { take_reply(mut s, task, r) }
+    }
+    false
+}
+
+/// Removes what earlier windows left behind when they were closed in the middle of a job. File
+/// names start with the process id of the window they belong to.
+priv fn sweep() needs { std.sys.Fs, whitecell.app.Jobs, std.sys.Env } {
+    let dir = whitecell.app.work_dir()
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        let dash = e.name.find("-") ?? 0
+        let owner = (try std.num.parse_u64(e.name[..dash])).ok()
+        if e.kind is .File && owner is .Some(pid) && !whitecell.app.Jobs.is_alive(pid) {
+            let _ = try std.sys.Fs.remove(whitecell.app.join(dir, e.name))
+        }
+    }
+}

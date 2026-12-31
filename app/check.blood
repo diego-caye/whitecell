@@ -1,6 +1,6 @@
 /// The job that goes through the files. It reads many at once, looking for forgotten keys and for
 /// risks in the code, and never writes a key down: what leaves this process has it masked.
-namespace whitecell.host
+namespace whitecell.app
 
 /// The most of a file held in memory at a time, and what two pieces share so no key is cut in half.
 priv const PIECE: u64 = 2097152
@@ -12,58 +12,8 @@ priv const LONGEST: u64 = 268435456
 /// Files read between two looks at the program this job works for, which shows the progress then.
 pub const BATCH: u64 = 512
 
-/// What a check-up tells, one line each. A saved check-up is a file of these.
-@derive(Eq, Show, std.Json)
-pub enum KeyEvent {
-    /// Who asked for it, when in seconds since 1970, and the process that does it.
-    Began { who: str, at: i64, pid: u64, roots: Vec<str> }
-    /// Files found so far. `ready` once there will be no more.
-    Found { files: u64, ready: bool }
-    Read { files: u64, bytes: u64 }
-    Key { spot: Spot }
-    /// Files that could not be opened, files left out for being too long and files only in the cloud.
-    Skipped { unread: u64, big: u64, away: u64 }
-    Finish { ms: u64 }
-    /// What an AI thinks of a finding, by its number once the check-up ends, and of all of them.
-    Note { by: str, n: u64, verdict: str, hurry: str, reason: str }
-    Sum { by: str, text: str }
-    /// How many findings of the check-up done at `at` over the same places are gone.
-    Since { at: i64, cured: u64 }
-}
-
-/// One finding in one file. `id` is the same for the same key, or kind of risk, in another file, and for all the sessions
-/// of one file. It is only a count: it says nothing about the key.
-@derive(Eq, Show, std.Json)
-pub struct Spot {
-    pub id: u64
-    pub owner: whitecell.engine.Owner
-    pub masked: str
-    pub path: str
-    pub line: u64
-    pub context: str
-    pub place: whitecell.engine.Place
-    pub alarm: whitecell.engine.Alarm
-    /// Whether git keeps the file, the server its project goes to, or `""`, and whether anything was sent there yet.
-    pub tracked: bool
-    pub remote: str
-    /// Check-ups kept by older versions do not say it.
-    pub sent: bool = true
-}
-
-/// Asks Windows what kind of file a path is, without opening it.
-pub shareable extern service Attributes {
-    fn of(@ptr name: [u16]) -> u32 = "GetFileAttributesW"
-}
-
-/// Whether a file is only in the cloud, as OneDrive leaves them: opening it would download it.
-priv fn is_away(path: str) -> bool needs { Attributes } {
-    let flags = Attributes.of(std.sys.utf8_to_utf16_nul(path))
-    // Offline, recall on open and recall on data access.
-    flags != 0xffff_ffffu32 && flags & 0x0044_1000u32 != 0u32
-}
-
 /// What reading one file gave.
-priv struct Taken { hits: Vec<whitecell.engine.Hit>, bytes: u64, unread: bool, big: bool, away: bool }
+priv struct Taken { hits: Vec<whitecell.domain.Hit>, bytes: u64, unread: bool, big: bool, away: bool }
 
 /// What listing one folder gave.
 priv struct Shelf { files: Vec<str>, folders: Vec<str>, unread: bool }
@@ -74,11 +24,11 @@ priv fn list_folder(dir: str) -> Shelf needs { std.sys.Fs } {
         .Ok(found) => {
             let names: Vec<str> = []
             for e in found.entries { if e.kind is .File { names.push(e.name.clone()) } }
-            if whitecell.engine.is_browser(names) { return shelf }
+            if whitecell.domain.is_browser(names) { return shelf }
             for e in found.entries {
-                if e.kind is .File { if whitecell.engine.worth_reading(e.name) { shelf.files.push(join(dir, e.name)) } }
+                if e.kind is .File { if whitecell.domain.worth_reading(e.name) { shelf.files.push(join(dir, e.name)) } }
                 else if e.kind is .Dir {
-                    if !whitecell.engine.is_dull(dir, e.name) { shelf.folders.push(join(dir, e.name)) }
+                    if !whitecell.domain.is_dull(dir, e.name) { shelf.folders.push(join(dir, e.name)) }
                     // Its settings name the server a project is sent to, sometimes with the key inside.
                     else if e.name == ".git" { shelf.files.push(join(join(dir, e.name), "config")) }
                 }
@@ -93,7 +43,7 @@ priv fn list_folder(dir: str) -> Shelf needs { std.sys.Fs } {
 /// soon and data comes last.
 priv fn in_turn(files: Vec<str>) -> Vec<str> {
     let turns: [Vec<str>; 3] = [[], [], []]
-    for f in files { turns[whitecell.engine.turn_of(f)].push(f.clone()) }
+    for f in files { turns[whitecell.domain.turn_of(f)].push(f.clone()) }
     let out: Vec<str> = []
     for t in turns { for f in t { out.push(f.clone()) } }
     out
@@ -107,7 +57,7 @@ priv fn list_readable(roots: Vec<str>, fd: std.os.Fd) -> (Vec<str>, u64) needs {
     let seen: Set<str> = Set.new()
     for r in roots {
         let root = std.path.normalize_in(std.path.host_flavor(), r)
-        if !seen.insert(same_path(root)) { continue }
+        if !seen.insert(whitecell.domain.same_path(root)) { continue }
         if (try std.sys.Fs.stat(root)).ok() is .Some(st) {
             if st.kind is .Dir { level.push(root) } else if st.kind is .File { files.push(root) } else { unread += 1 }
         } else { unread += 1 }
@@ -118,7 +68,7 @@ priv fn list_readable(roots: Vec<str>, fd: std.os.Fd) -> (Vec<str>, u64) needs {
         for s in shelves {
             if s.unread { unread += 1 }
             for f in s.files { files.push(f.clone()) }
-            for d in s.folders { if roots.len() == 1 || !seen.contains(same_path(d)) { level.push(d.clone()) } }
+            for d in s.folders { if roots.len() == 1 || !seen.contains(whitecell.domain.same_path(d)) { level.push(d.clone()) } }
         }
         tell(fd, .Found { files: files.len(), ready: false })?
     }
@@ -132,10 +82,10 @@ priv fn is_text(d: [u8]) -> bool {
 }
 
 /// Reads one file in pieces and looks for keys and risks in it.
-priv fn read_keys(path: str, sight: whitecell.engine.Sight) -> Taken needs { std.sys.Fs } {
+priv fn read_keys(path: str, sight: whitecell.domain.Sight) -> Taken needs { std.sys.Fs } {
     let got = Taken { hits: [], bytes: 0, unread: false, big: false, away: false }
-    let depth = whitecell.engine.depth_of(path)
-    let code = whitecell.engine.code_kind(path)
+    let depth = whitecell.domain.depth_of(path)
+    let code = whitecell.domain.code_kind(path)
     try {
         let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -153,7 +103,7 @@ priv fn read_keys(path: str, sight: whitecell.engine.Sight) -> Taken needs { std
             if got.bytes == 0 {
                 wide = n >= 2 && raw.byte(0) == 0xff && raw.byte(1) == 0xfe
                 if !wide && !is_text(raw) {
-                    if !whitecell.engine.is_database(whitecell.engine.leaf(path)) { break }
+                    if !whitecell.domain.is_database(whitecell.domain.leaf(path)) { break }
                     depth = .None
                 }
             }
@@ -163,11 +113,11 @@ priv fn read_keys(path: str, sight: whitecell.engine.Sight) -> Taken needs { std
             let last = n < want
             let end = if last { text.len() } else if text.len() > done + SEAM { text.len() - SEAM } else { done }
             let before = got.hits.len()
-            whitecell.engine.find_keys(text, done, end, depth, sight, mut got.hits)
-            if code != "" { whitecell.engine.find_risks(text, done, end, code, sight.user, mut got.hits) }
+            whitecell.domain.find_keys(text, done, end, depth, sight, mut got.hits)
+            if code != "" { whitecell.domain.find_risks(text, done, end, code, sight.user, mut got.hits) }
             for i in before..got.hits.len() { got.hits[i].line += lines }
             if last {
-                if got.bytes < 1024 && got.hits.len() == 0 { whitecell.engine.find_sole(text, path, sight, mut got.hits) }
+                if got.bytes < 1024 && got.hits.len() == 0 { whitecell.domain.find_sole(text, path, sight, mut got.hits) }
                 break
             }
             if got.bytes > LONGEST { got.big = true; break }
@@ -186,12 +136,12 @@ priv fn read_keys(path: str, sight: whitecell.engine.Sight) -> Taken needs { std
     }
 }
 
-priv fn take(path: str, sight: whitecell.engine.Sight) -> Taken needs { std.sys.Fs, Attributes } {
-    if is_away(path) { return Taken { hits: [], bytes: 0, unread: false, big: false, away: true } }
+priv fn take(path: str, sight: whitecell.domain.Sight) -> Taken needs { std.sys.Fs, Cloud } {
+    if Cloud.is_away(path) { return Taken { hits: [], bytes: 0, unread: false, big: false, away: true } }
     read_keys(path, sight)
 }
 
-priv fn tell(fd: std.os.Fd, e: KeyEvent) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn tell(fd: std.os.Fd, e: whitecell.domain.KeyEvent) needs { std.sys.Fs } fails { std.sys.IoError } {
     let line = std.json.encode(e)
     line.push("\n")
     std.sys.Fs.write_all(fd, line)?
@@ -200,22 +150,22 @@ priv fn tell(fd: std.os.Fd, e: KeyEvent) needs { std.sys.Fs } fails { std.sys.Io
 /// Looks for keys and risks under `roots` for `who` and writes events to `out`. The job ends when the
 /// program it works for, `parent`, is gone. After a run that died, `skip` files are passed over and ids
 /// start at `first`, so they do not mix with the ones already told.
-pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: u64) needs { Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: u64) needs { Cloud, Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(out, std.sys.OpenHow.Truncate)?
     defer std.sys.Fs.close_quiet(move fd)
     let began = std.sys.Clock.now()
     tell(fd, .Began { who: who.clone(), at: std.time.wall_ns() / 1000000000, pid: std.sys.Process.pid().to_u64(), roots: roots.clone() })?
     let (files, unread) = list_readable(roots, fd)?
     tell(fd, .Found { files: files.len(), ready: true })?
-    let sight = whitecell.engine.Sight { user: std.sys.Env.var("USERNAME") ?? "", now: std.time.wall_ns() / 1000000000 }
-    let ids: Map<str, u64> = Map.new()
+    let sight = whitecell.domain.Sight { user: std.sys.Env.var("USERNAME") ?? "", now: std.time.wall_ns() / 1000000000 }
+    let numbers = whitecell.domain.numbers_from(first)
     let projects = Projects {}
     let bytes: u64 = 0
     let big: u64 = 0
     let away: u64 = 0
     let at = skip
     while at < files.len() {
-        if (try std.sys.Process.kill(parent, 0)).ok() is .None { return }
+        if !Jobs.is_alive(parent) { return }
         let end = if at + BATCH < files.len() { at + BATCH } else { files.len() }
         let taken = std.tasks.par_map_dynamic(files[at..end], 1, { path => take(path, sight) })
         for i in 0..taken.len() {
@@ -225,17 +175,14 @@ pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: 
             if taken[i].away { away += 1 }
             if taken[i].hits.len() == 0 { continue }
             let path = files[at + i].clone()
-            let place = whitecell.engine.place_of(path)
+            let place = whitecell.domain.place_of(path)
             let git = projects.ask(path)
             for h in taken[i].hits {
-                if whitecell.engine.is_made_up(h.owner, path, place, git.kept) { continue }
-                let id = first + ids.len()
-                // A program writes down a new session each time it opens.
-                let same = if h.owner is .Session { "sessions of $path" } else { h.value.clone() }
-                if ids.lookup(same) is .Some(old) { id = old } else { ids.insert(same, id) }
-                tell(fd, .Key { spot: Spot {
-                    id, owner: h.owner, masked: h.masked.clone(), path: path.clone(), line: h.line, context: h.context.clone()
-                    place, alarm: whitecell.engine.alarm_of(h.owner, place, git.kept && git.remote != ""), tracked: git.kept, remote: git.remote.clone(), sent: git.sent
+                if whitecell.domain.is_made_up(h.owner, path, place, git.kept) { continue }
+                let alarm = whitecell.domain.alarm_of(h.owner, place, git.kept && git.remote != "")
+                tell(fd, .Key { spot: whitecell.domain.Spot {
+                    id: numbers.of(h, path), owner: h.owner, masked: h.masked.clone(), path: path.clone(), line: h.line, context: h.context.clone()
+                    place, alarm, tracked: git.kept, remote: git.remote.clone(), sent: git.sent
                 } })?
             }
         }
@@ -244,4 +191,34 @@ pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: 
     }
     tell(fd, .Skipped { unread, big, away })?
     tell(fd, .Finish { ms: (std.sys.Clock.now() - began) / 1000000 })?
+}
+
+/// Does a whole check-up here and now, and keeps it in `path`.
+pub fn run_check(who: str, roots: Vec<str>, path: str) -> Option<whitecell.domain.Hunt> needs { Cloud, Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+    let ok = try {
+        std.sys.Fs.make_dir_all(checks_dir())?
+        hunt(who, roots, path, 0, 0, std.sys.Process.pid().to_u64())?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    forget_old()
+    if !ok { return .None }
+    if load_check(path) is .Some(h) && h.finished {
+        let notes = recall(mut h, path)
+        if notes.len() > 0 { let _ = try add_events(path, notes) }
+        return .Some(h)
+    }
+    .None
+}
+
+/// Whole paths, so the record makes sense from any folder. Answers the first one that does not exist, if any.
+pub fn whole_paths(given: Vec<str>) -> (Vec<str>, str) needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for g in given {
+        let clean = g.trim().replace("\"", "")
+        if clean == "" { continue }
+        let full = if std.path.is_abs_in(std.path.host_flavor(), clean) { clean.clone() } else { (try std.path.resolve(clean)).ok() ?? clean.clone() }
+        if !(std.sys.Fs.exists(full) ?? false) { return ([], clean) }
+        out.push(std.path.normalize_in(std.path.host_flavor(), full))
+    }
+    (out, "")
 }

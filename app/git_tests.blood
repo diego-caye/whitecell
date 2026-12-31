@@ -1,0 +1,40 @@
+namespace whitecell.app
+
+test "git's list names whole files only" {
+    // A header of 12 bytes and, for each file, 60 bytes, the length of its name in two and the name.
+    let index: Vec<u8> = Vec.filled(12, 0)
+    for name in ["src/app.env", "other/.env"] {
+        for _ in 0..60 { index.push(9) }
+        let raw: [u8] = name
+        index.push(0)
+        index.push(raw.len().to_u8())
+        for i in 0..raw.len() { index.push(raw[i]) }
+        for _ in 0..4 { index.push(0) }
+    }
+    assert index_has(index, "src/app.env") && index_has(index, "other/.env")
+    for name in ["app.env", ".env", "src/app", "src/app.env.local"] { assert !index_has(index, name) }
+}
+
+test "a project's server is told without the key it may carry" {
+    assert remote_of("[core]\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/ana/web.git\n") == "https://github.com/ana/web.git"
+    assert remote_of("[remote \"origin\"]\n\turl = https://ana:abc@github.com/ana/web.git\n") == "https://github.com/ana/web.git"
+    assert remote_of("[remote \"origin\"]\n\turl = git@github.com:ana/web.git\n") == "git@github.com:ana/web.git"
+    assert remote_of("[core]\n\tbare = false\n") == ""
+}
+
+test "a working copy made with git worktree belongs to its project" {
+    provide { std.sys.MemFs } {
+        for dir in ["C:/web/.git/worktrees/fix", "C:/fix/src"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("C:/web/.git/config", "[remote \"origin\"]\n\turl = https://github.com/ana/web.git\n")?
+        std.sys.Fs.write("C:/web/.git/worktrees/fix/index", listing("src/a.env"))?
+        std.sys.write_text("C:/web/.git/worktrees/fix/commondir", "../..\n")?
+        std.sys.write_text("C:/fix/.git", "gitdir: C:/web/.git/worktrees/fix\n")?
+        let projects = Projects {}
+        let git = projects.ask("C:\\fix\\src\\a.env")
+        assert git.kept && git.remote == "https://github.com/ana/web.git" && !git.sent
+        assert !projects.ask("C:\\fix\\src\\b.env").kept && !projects.ask("C:\\other.env").kept
+        std.sys.write_text("C:/web/.git/packed-refs", "0123 refs/remotes/origin/main\n")?
+        let again = Projects {}
+        assert again.ask("C:\\fix\\src\\a.env").sent
+    }
+}

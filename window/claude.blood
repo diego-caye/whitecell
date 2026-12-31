@@ -1,0 +1,126 @@
+/// Asks Claude through `claude.ps1`, puts its answers next to the findings and remembers how the user wants to ask.
+namespace whitecell_window
+
+/// How much of one of the plan's limits is used, and when it starts again, in seconds since 1970.
+@derive(Eq, Show, std.Json)
+pub struct Limit { pub name: str, pub used: u64, pub resets: i64 }
+
+@derive(Eq, Show, std.Json)
+pub struct Verdict { pub n: u64, pub verdict: str, pub hurry: str, pub reason: str }
+
+/// What `claude.ps1` answers.
+@derive(Eq, Show, std.Json)
+pub struct Reply {
+    pub job: str
+    pub ok: bool
+    pub text: str
+    pub code: str
+    pub sign: str
+    pub has_key: bool
+    pub models: Vec<str>
+    pub limits: Vec<Limit>
+    pub summary: str
+    pub keys: Vec<Verdict>
+}
+
+/// How Claude is asked, kept between days in `claude.json`. `way` is `code` or `api`; `seen` is when `limits` was true.
+@derive(Eq, Show, std.Json)
+pub struct Choice { pub way: str, pub plan_model: str, pub key_model: str, pub limits: Vec<Limit>, pub seen: i64 }
+
+pub fn first_choice() -> Choice { Choice { way: "code", plan_model: "opus", key_model: "claude-opus-5-6", limits: [], seen: 0 } }
+
+pub fn Choice.model(c: Choice) -> str { if c.way == "api" { c.key_model.clone() } else { c.plan_model.clone() } }
+
+priv const KEYS_PAGE: str = "https://platform.claude.com/settings/keys"
+
+priv fn choice_file() -> str needs { std.sys.Env } { whitecell.app.join(whitecell.app.data_dir(), "claude.json") }
+
+priv fn keep_choice(s: State) needs { std.sys.Fs, std.sys.Env } {
+    let _ = try {
+        std.sys.Fs.make_dir_all(whitecell.app.data_dir())?
+        std.sys.write_text(choice_file(), std.json.encode(s.choice))?
+    }
+}
+
+priv fn load_choice(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    let text = (try std.sys.Fs.read_text(choice_file())).ok() ?? ""
+    if whitecell.domain.decode<Choice>(text) is .Some(c) && (c.way == "api" || c.way == "code") { s.choice = c }
+    s.way = s.choice.way.clone()
+}
+
+priv fn look_for_key(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    s.has_key = std.sys.Fs.exists(whitecell.app.key_file()) ?? false
+    s.forgetting = false
+}
+
+/// What the script reads from its standard input, so a secret is never in a file or a command line.
+@derive(Eq, Show, std.Json)
+priv struct Typed { key: str, password: str }
+
+priv fn ask_script(mut s: State, task: Task, job: str, more: Vec<str>) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env } {
+    let own = s.choice.way == "code" && !(task is .SaveKey)
+    let args: Vec<str> = ["claude.ps1", "-Do", job.clone(), "-Way", if own { "code" } else { "api" }, "-Model", if own { s.choice.plan_model.clone() } else { s.choice.key_model.clone() }]
+    for m in more { args.push(m.clone()) }
+    let typed = "${std.json.encode(Typed { key: s.key.value.clone(), password: s.password.value.clone() })}\n"
+    s.told = ""
+    let _ = launch(mut s, task, "script", args, typed)
+}
+
+priv fn send(mut s: State) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env } {
+    let which = s.to_send()
+    if which.len() == 0 { return }
+    if hand_over(mut s, s.hunt.sheet(which, s.user)) is .Some(list) { ask_script(mut s, .Ask, "ask", ["-Sheet", list]) }
+}
+
+/// Puts Claude's answer next to the findings and keeps it with the check-up.
+priv fn take_verdicts(mut s: State, r: Reply) needs { std.sys.Fs } {
+    s.hunt.summary = whitecell.domain.tidy(r.summary, 900)
+    let events: Vec<whitecell.domain.KeyEvent> = [.Sum { by: "Claude", text: s.hunt.summary.clone() }]
+    for k in r.keys {
+        let j = whitecell.domain.Judged { by: "Claude", verdict: k.verdict.clone(), hurry: k.hurry.clone(), reason: k.reason.clone() }
+        if s.hunt.judge(k.n, j) { events.push(.Note { by: "Claude", n: k.n, verdict: k.verdict.clone(), hurry: k.hurry.clone(), reason: whitecell.domain.tidy(k.reason, 400) }) }
+    }
+    if s.check != "" {
+        let _ = try whitecell.app.add_events(s.check, events)
+        s.check_size = size_of(s.check)
+    }
+}
+
+priv fn take_reply(mut s: State, task: Task, r: Reply) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    // What Claude Code is like matters only to those who use it.
+    s.told = if task is .Look && s.way == "api" { "" } else { whitecell.domain.tidy(r.text, 500) }
+    s.told_ok = r.ok
+    s.has_key = r.has_key
+    if r.code != "" {
+        s.code = r.code.clone()
+        s.sign = r.sign.clone()
+    }
+    if task is .SaveKey && r.ok { s.choice.way = "api" }
+    // Looking for Claude Code can end after the user went on to the API key: its models are others.
+    if (task is .Test || task is .SaveKey) && s.choice.way == "api" && r.models.len() > 0 {
+        s.models = r.models.clone()
+        let known = false
+        for m in r.models { if m == s.choice.key_model { known = true } }
+        if !known { s.choice.key_model = r.models[0].clone() }
+    }
+    if r.limits.len() > 0 {
+        s.choice.limits = r.limits.clone()
+        s.choice.seen = std.time.wall_ns() / 1000000000
+    }
+    if task is .SaveKey && r.ok { s.wipe() }
+    if task is .Ask {
+        if r.ok {
+            take_verdicts(mut s, r)
+            s.wipe()
+            s.screen = .Findings
+        } else if s.screen is .Findings { s.notice = s.told.clone() }
+    }
+    keep_choice(s)
+}
+
+priv fn save_key(mut s: State) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env } {
+    s.told_ok = false
+    if s.password.value.len() < 10 { s.told = "The password needs 10 characters or more."; return }
+    if s.password.value != s.again.value { s.told = "The two passwords are not the same."; return }
+    ask_script(mut s, .SaveKey, "save", [])
+}

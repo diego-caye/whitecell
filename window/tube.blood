@@ -8,7 +8,7 @@ priv const WIDE: f32 = 58.0
 priv const LEAST: f32 = 40.0
 
 /// From top to bottom.
-priv const LAYERS: [whitecell.engine.Alarm; 5] = [.Kept, .Doubtful, .Weak, .Loose, .Published]
+priv const LAYERS: [whitecell.domain.Alarm; 5] = [.Kept, .Doubtful, .Weak, .Loose, .Published]
 
 /// How tall each layer is, for how many findings of each kind there are. They fill `tall` between them.
 pub fn heights(counts: [u64; 5], tall: f32, least: f32) -> [f32; 5] {
@@ -71,7 +71,7 @@ pub fn tube(s: State, mut v: ui.View<Msg>) {
             if settled {
                 for i in 0..5u64 {
                     if counts[i] == 0 { continue }
-                    let here = s.only == Option<whitecell.engine.Alarm>.Some(LAYERS[i])
+                    let here = s.only == Option<whitecell.domain.Alarm>.Some(LAYERS[i])
                     let dim = s.only is .Some(_) && !here
                     v.row_ix(i, ui.Box { h: .Fixed { pt: target[i] }, gap: 8.0, align: .Center }) { mut v =>
                         let tick = v.style(ui.Style { bg: .Some(glass()) })
@@ -81,7 +81,7 @@ pub fn tube(s: State, mut v: ui.View<Msg>) {
                             v.on_click(.Only(LAYERS[i]))
                             v.describe_click_label(if here { "Show all" } else { "Show only these" })
                             tag(mut v, "n", "${counts[i]}", 20.0, HEAD, ink())
-                            say(mut v, "t", whitecell.record.alarm_label(LAYERS[i], counts[i]), 13.0, ui.FACE_REGULAR, ink())
+                            say(mut v, "t", whitecell.domain.alarm_label(LAYERS[i], counts[i]), 13.0, ui.FACE_REGULAR, ink())
                         }
                     }
                 }

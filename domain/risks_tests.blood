@@ -1,4 +1,4 @@
-namespace whitecell.engine
+namespace whitecell.domain
 
 /// The kind of risk in one line of a file, or `None`.
 priv fn seen(kind: str, text: str) -> Option<Owner> {

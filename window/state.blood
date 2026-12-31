@@ -16,36 +16,6 @@ pub enum Screen { Findings, Claude, Send, Connect }
 @derive(Copy, Eq, Show)
 pub enum Secret { Key, Password, Again }
 
-/// How much of one of the plan's limits is used, and when it starts again, in seconds since 1970.
-@derive(Eq, Show, std.Json)
-pub struct Limit { pub name: str, pub used: u64, pub resets: i64 }
-
-@derive(Eq, Show, std.Json)
-pub struct Verdict { pub n: u64, pub verdict: str, pub hurry: str, pub reason: str }
-
-/// What `claude.ps1` answers.
-@derive(Eq, Show, std.Json)
-pub struct Reply {
-    pub job: str
-    pub ok: bool
-    pub text: str
-    pub code: str
-    pub sign: str
-    pub has_key: bool
-    pub models: Vec<str>
-    pub limits: Vec<Limit>
-    pub summary: str
-    pub keys: Vec<Verdict>
-}
-
-/// How Claude is asked, kept between days in `claude.json`. `way` is `code` or `api`; `seen` is when `limits` was true.
-@derive(Eq, Show, std.Json)
-pub struct Choice { pub way: str, pub plan_model: str, pub key_model: str, pub limits: Vec<Limit>, pub seen: i64 }
-
-pub fn first_choice() -> Choice { Choice { way: "code", plan_model: "opus", key_model: "claude-opus-5-6", limits: [], seen: 0 } }
-
-pub fn Choice.model(c: Choice) -> str { if c.way == "api" { c.key_model.clone() } else { c.plan_model.clone() } }
-
 /// A check-up already done, or being done by another program.
 pub struct Past {
     pub path: str
@@ -75,7 +45,7 @@ pub enum Msg {
     Stop
     Tick
     Look
-    Only(whitecell.engine.Alarm)
+    Only(whitecell.domain.Alarm)
     Open(u64)
     Reveal(u64)
     OpenPage { page: str }
@@ -95,7 +65,7 @@ pub enum Msg {
 }
 
 pub struct State {
-    pub hunt: whitecell.record.Hunt = whitecell.record.Hunt {}
+    pub hunt: whitecell.domain.Hunt = whitecell.domain.Hunt {}
     /// The file of the check-up shown and how much of it was read, or `""` before the first.
     pub check: str = ""
     pub check_size: u64 = 0
@@ -109,7 +79,7 @@ pub struct State {
     pub when: str = ""
     /// Whether to start as soon as the window is open, because the places came with the program.
     pub eager: bool = false
-    pub only: Option<whitecell.engine.Alarm> = .None
+    pub only: Option<whitecell.domain.Alarm> = .None
     /// Findings whose details are shown. Opening one does not close the others, so nothing moves away.
     pub open: Set<u64> = Set.new()
     pub screen: Screen = .Findings
@@ -162,7 +132,7 @@ pub fn State.listed(s: State) -> Vec<u64> {
     let out: Vec<u64> = []
     for i in 0..s.pasts.len() {
         let newer = false
-        for k in out { if whitecell.record.same_places(s.pasts[i].roots, s.pasts[k].roots) { newer = true } }
+        for k in out { if whitecell.domain.same_places(s.pasts[i].roots, s.pasts[k].roots) { newer = true } }
         if s.all_pasts || !newer { out.push(i) }
     }
     out

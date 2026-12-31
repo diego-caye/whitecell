@@ -47,7 +47,7 @@ pub struct Report {
 }
 
 /// The name other programs use for each kind.
-pub fn urgency_word(a: whitecell.engine.Alarm) -> str {
+pub fn urgency_word(a: whitecell.domain.Alarm) -> str {
     match a {
         .Published => "shared_with_git"
         .Loose => "left_behind"
@@ -57,9 +57,9 @@ pub fn urgency_word(a: whitecell.engine.Alarm) -> str {
     }
 }
 
-pub fn finding(h: whitecell.record.Hunt, i: u64, most: u64) -> Finding {
+pub fn finding(h: whitecell.domain.Hunt, i: u64, most: u64) -> Finding {
     let g = h.groups[i]
-    let tip = whitecell.engine.advice(g.owner)
+    let tip = whitecell.domain.advice(g.owner)
     let places: Vec<PlaceSeen> = []
     for k in g.spots {
         if places.len() >= most { break }
@@ -71,13 +71,13 @@ pub fn finding(h: whitecell.record.Hunt, i: u64, most: u64) -> Finding {
     let opinion: Option<Opinion> = .None
     if g.judged is .Some(j) { opinion = .Some(Opinion { by: j.by.clone(), verdict: j.verdict.clone(), hurry: j.hurry.clone(), reason: j.reason.clone() }) }
     Finding {
-        n: i + 1, what: tip.name, kind: if whitecell.engine.is_risk(g.owner) { "risk" } else { "key" }, urgency: urgency_word(g.alarm)
+        n: i + 1, what: tip.name, kind: if whitecell.domain.is_risk(g.owner) { "risk" } else { "key" }, urgency: urgency_word(g.alarm)
         masked: g.masked.clone(), places, more_places: more, how_to_fix: how, page: h.page(i), opinion
     }
 }
 
 /// The findings of a check-up, the most urgent first: `limit` of them from number `from`, and only of one urgency unless it is `""`.
-pub fn report(h: whitecell.record.Hunt, check: str, urgency: str, from: u64, limit: u64) -> Report needs { std.sys.Clock } {
+pub fn report(h: whitecell.domain.Hunt, check: str, urgency: str, from: u64, limit: u64) -> Report needs { std.sys.Clock } {
     let findings: Vec<Finding> = []
     let more: u64 = 0
     for i in 0..h.groups.len() {
@@ -85,34 +85,8 @@ pub fn report(h: whitecell.record.Hunt, check: str, urgency: str, from: u64, lim
         if findings.len() < limit { findings.push(finding(h, i, PLACES)) } else { more += 1 }
     }
     Report {
-        check: check.clone(), by: h.who.clone(), when: whitecell.record.moment(h.at), paths: h.targets.clone(), files_read: h.read, files_not_read: h.unread + h.away
+        check: check.clone(), by: h.who.clone(), when: whitecell.app.moment(h.at), paths: h.targets.clone(), files_read: h.read, files_not_read: h.unread + h.away
         counts: Counts { shared_with_git: h.count(.Published), left_behind: h.count(.Loose), weak_spot: h.count(.Weak), to_check: h.count(.Doubtful), in_its_place: h.count(.Kept) }
         cured: h.cured, findings, more_findings: more
     }
-}
-
-/// The name of the check-up in a file.
-pub fn check_name(path: str) -> str { whitecell.engine.leaf(path).replace(".jsonl", "") }
-
-/// The file of a check-up by its name, or the newest one that ended for `""`. Only names of check-ups that exist will do.
-pub fn find_check(name: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } {
-    for path in whitecell.record.list_checks() {
-        if name != "" {
-            if check_name(path) == name { return .Some(path.clone()) }
-        } else if whitecell.record.load_check(path) is .Some(h) && h.done { return .Some(path.clone()) }
-    }
-    .None
-}
-
-/// Whole paths, so the record makes sense from any folder. Answers the first one that does not exist, if any.
-pub fn whole_paths(given: Vec<str>) -> (Vec<str>, str) needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    for g in given {
-        let clean = g.trim().replace("\"", "")
-        if clean == "" { continue }
-        let full = if std.path.is_abs_in(std.path.host_flavor(), clean) { clean.clone() } else { (try std.path.resolve(clean)).ok() ?? clean.clone() }
-        if !(std.sys.Fs.exists(full) ?? false) { return ([], clean) }
-        out.push(std.path.normalize_in(std.path.host_flavor(), full))
-    }
-    (out, "")
 }

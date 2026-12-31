@@ -3,7 +3,7 @@ namespace whitecell.cli
 // Made from two halves so no scanner takes this file for a leak.
 priv fn invented() -> str { "ghp_${"Zk29dMq01xLw77Bv5Tt3Rn8YcQ4sHe6JgPa0"}" }
 
-priv fn ask(mut t: Talk, line: str) -> std.json.Value needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+priv fn ask(mut t: Talk, line: str) -> std.json.Value needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
     std.json.Value.parse(answer(mut t, line)) ?? .Null
 }
 

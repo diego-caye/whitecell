@@ -1,6 +1,6 @@
 /// Takes personal data out of a text before it leaves this computer: user names, e-mail addresses,
 /// passwords and keys. When in doubt it hides, because what is lost is only a detail of the file.
-namespace whitecell.engine
+namespace whitecell.domain
 
 priv const TOKENS: [str; 13] = [
     "sk-ant-", "sk-proj-", "sk-", "ghp_", "gho_", "github_pat_", "AKIA", "AIza", "sk_live_", "xoxb-", "xoxp-", "eyJ", "glpat-",

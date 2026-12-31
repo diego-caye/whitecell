@@ -1,0 +1,101 @@
+namespace whitecell_window
+
+/// What a job writes, as the window will find it.
+priv fn written(events: [whitecell.domain.KeyEvent]) -> str {
+    let out = ""
+    for e in events { out.push(std.json.encode(e)); out.push("\n") }
+    out
+}
+
+test "a check-up that dies goes on after the files it was reading" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, whitecell.app.Jobs.Fixed(7, false) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1798756268))
+        std.sys.Fs.make_dir_all("C:/p")?
+        let s = State {}
+        s.hunt.add("C:\\p")
+        begin_hunt(mut s)
+        assert s.busy() && s.pid == 7
+        std.sys.write_text(s.out, written([.Found { files: 5000, ready: true }, .Read { files: 1024, bytes: 9 }]))?
+        assert tick(mut s) && s.hunt.read == 1024
+        // Nothing new and no longer there.
+        assert tick(mut s) && s.crashes == 1
+        assert s.hunt.lost == whitecell.app.BATCH && s.hunt.read == 1024 + whitecell.app.BATCH
+        let asked = std.sys.Fs.read_text("/asked.txt")?
+        assert asked.contains("--job\nkeys\n") && asked.ends_with("\n${1024 + whitecell.app.BATCH}\n0")
+        // It is not tried for ever.
+        for _ in 0..200 { if s.busy() { let _ = tick(mut s) } }
+        assert !s.busy() && s.hunt.done && s.notice.contains("incomplete")
+    }
+}
+
+test "a finished check-up is put in order, kept and listed" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, whitecell.app.Jobs.Fixed(7, true) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1798756268))
+        std.sys.Fs.make_dir_all("C:/p")?
+        let s = State {}
+        s.hunt.add("C:\\p")
+        begin_hunt(mut s)
+        let spot = whitecell.domain.Spot {
+            id: 0, owner: .Github, masked: "ghp_…QtB1", path: "C:\\p\\a.log", line: 1, context: "[KEY]"
+            place: .Log, alarm: .Loose, tracked: false, remote: ""
+        }
+        std.sys.write_text(s.out, written([.Found { files: 1, ready: true }, .Key { spot }, .Read { files: 1, bytes: 9 }, .Finish { ms: 3 }]))?
+        assert !tick(mut s) && !s.busy() && s.hunt.done
+        assert s.pasts.len() == 1 && s.pasts[0].brief == "1 left behind" && s.pasts[0].path == s.check
+        // The next one of the same place, without the key, says that it is cured.
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        begin_hunt(mut s)
+        std.sys.write_text(s.out, written([.Found { files: 1, ready: true }, .Read { files: 1, bytes: 9 }, .Finish { ms: 3 }]))?
+        let _ = tick(mut s)
+        assert s.hunt.cured == 1 && s.pasts.len() == 2 && s.listed().len() == 1
+    }
+}
+
+test "neither the API key nor its password is in the command of a job" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, whitecell.app.Jobs.Fixed(7, true) } {
+        let s = State {}
+        s.way = "api"
+        s.key.set("sk-ant-secret")
+        s.password.set("0123456789")
+        s.again.set("0123456789")
+        save_key(mut s)
+        assert s.task is .SaveKey
+        let asked = std.sys.Fs.read_text("/asked.txt")?
+        assert asked.contains("claude.ps1") && asked.contains("\nsave\n") && !asked.contains("secret") && !asked.contains("0123456789")
+        // The API key is not the way to ask until it is saved.
+        assert s.choice.way == "code"
+        std.sys.write_text(s.out, "${std.json.encode(Reply { job: "save", ok: true, text: "Saved.", code: "", sign: "", has_key: true, models: ["claude-opus-5-6"], limits: [], summary: "", keys: [] })}\n")?
+        let _ = tick(mut s)
+        assert s.choice.way == "api" && s.has_key && s.key.value == "" && s.told_ok
+        s.password.set("short")
+        s.again.set("short")
+        save_key(mut s)
+        assert !s.busy() && s.told.contains("10 characters")
+    }
+}
+
+test "what Claude answers lands on its findings and stays in the file" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, whitecell.app.Jobs.Fixed(7, true) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1798756268))
+        let s = State { task: .Ask }
+        s.hunt.at = 1798756268
+        s.hunt.keep(whitecell.domain.Spot { id: 0, owner: .Github, masked: "ghp_…QtB1", path: "C:\\p\\a.log", line: 1, context: "[KEY]", place: .Log, alarm: .Loose, tracked: false, remote: "" })
+        s.began = std.sys.Clock.now()
+        end_hunt(mut s)
+        take_reply(mut s, .Ask, Reply { job: "ask", ok: true, text: "", code: "ready", sign: "token", has_key: false, models: [], limits: [], summary: "Change 1.", keys: [Verdict { n: 1, verdict: "real", hurry: "now", reason: "It is a log." }] })
+        assert s.screen is .Findings && s.hunt.summary == "Change 1." && s.hunt.unjudged().len() == 0
+        if whitecell.app.load_check(s.check) is .Some(kept) { assert kept.summary == "Change 1." && kept.unjudged().len() == 0 } else { assert false }
+    }
+}
+
+test "leftovers of closed windows are removed and those of open ones are not" {
+    provide { std.sys.MemFs, std.sys.Env.Test, whitecell.app.Jobs.Fixed(7, true) } {
+        std.sys.Fs.make_dir_all(whitecell.app.work_dir())?
+        let left = whitecell.app.join(whitecell.app.work_dir(), "44-1.jsonl")
+        std.sys.write_text(left, "x")?
+        sweep()
+        assert std.sys.Fs.exists(left)?
+        provide { whitecell.app.Jobs.Fixed(7, false) } { sweep() }
+        assert !std.sys.Fs.exists(left)?
+    }
+}

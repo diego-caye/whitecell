@@ -1,4 +1,4 @@
-namespace whitecell.engine
+namespace whitecell.domain
 
 /// An invented key: a known beginning and `n` characters that look random. Never a real one, and
 /// never written whole here, so nobody takes this file for a leak.

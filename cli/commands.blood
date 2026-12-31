@@ -31,7 +31,7 @@ priv fn understand(args: Vec<str>) -> Asked {
         else if w == "--json" { a.json = true }
         else if w == "--as" && i + 1 < args.len() {
             i += 1
-            a.who = whitecell.engine.tidy(args[i], 40)
+            a.who = whitecell.domain.tidy(args[i], 40)
         } else if w == "--help" || w == "--version" { a.words.push(w.replace("--", "")) }
         else { a.wrong = w }
         i += 1
@@ -47,25 +47,25 @@ priv fn refused(text: str) -> u8 needs { std.sys.Stdio } {
 }
 
 /// Prints a check-up and answers whether there is something to cure.
-priv fn tell(h: whitecell.record.Hunt, path: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
-    if json { say(std.json.encode(report(h, check_name(path), "", 1, std.u64.MAX))) } else { say(h.as_text(whitecell.record.moment(h.at))) }
+priv fn tell(h: whitecell.domain.Hunt, path: str, json: bool) -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    if json { say(std.json.encode(report(h, whitecell.app.check_name(path), "", 1, std.u64.MAX))) } else { say(h.as_text(whitecell.app.moment(h.at))) }
     if h.to_cure() > 0 { 1 } else { 0 }
 }
 
-priv fn check(a: Asked) -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+priv fn check(a: Asked) -> u8 needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let given: Vec<str> = []
     for i in 1..a.words.len() { given.push(a.words[i].clone()) }
     if given.len() == 0 { return refused("Say which files or folders to check: whitecell check PATH...") }
-    let (roots, missing) = whole_paths(given)
+    let (roots, missing) = whitecell.app.whole_paths(given)
     if missing != "" { return refused("There is nothing at $missing") }
-    let path = whitecell.record.new_check()
-    if whitecell.record.run_check(a.who, roots, path) is .Some(h) { return tell(h, path, a.json) }
+    let path = whitecell.app.new_check()
+    if whitecell.app.run_check(a.who, roots, path) is .Some(h) { return tell(h, path, a.json) }
     refused("The check-up could not be finished.")
 }
 
 /// The last check-up that ended, and its file.
-priv fn last() -> Option<(str, whitecell.record.Hunt)> needs { std.sys.Fs, std.sys.Env } {
-    if find_check("") is .Some(path) { if whitecell.record.load_check(path) is .Some(h) { return .Some((path.clone(), h)) } }
+priv fn last() -> Option<(str, whitecell.domain.Hunt)> needs { std.sys.Fs, std.sys.Env } {
+    if whitecell.app.find_check("") is .Some(path) { if whitecell.app.load_check(path) is .Some(h) { return .Some((path.clone(), h)) } }
     .None
 }
 
@@ -108,9 +108,9 @@ priv fn note(a: Asked) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
             let reason = ""
             for i in 4..a.words.len() { reason.push(a.words[i]); reason.push(" ") }
             let n = number(a.words[1])
-            let j = whitecell.record.Judged { by: a.who.clone(), verdict: a.words[2].clone(), hurry: a.words[3].clone(), reason: reason.trim() }
+            let j = whitecell.domain.Judged { by: a.who.clone(), verdict: a.words[2].clone(), hurry: a.words[3].clone(), reason: reason.trim() }
             if !h.judge(n, j.clone()) { return refused("N goes from 1 to ${h.groups.len()}, VERDICT is real, example or unknown, and HURRY is now, soon or no_rush.") }
-            if (try whitecell.record.add_note(path, n, j)).ok() is .None { return refused("The note could not be saved.") }
+            if (try whitecell.app.add_note(path, n, j)).ok() is .None { return refused("The note could not be saved.") }
             say("Noted on finding $n.")
             0
         }
@@ -118,7 +118,7 @@ priv fn note(a: Asked) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
 }
 
 /// Runs one command and answers its exit code.
-pub fn run(args: Vec<str>) -> u8 needs { whitecell.host.Attributes, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+pub fn run(args: Vec<str>) -> u8 needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let a = understand(args)
     if a.wrong != "" { return refused("There is no option ${a.wrong}. See: whitecell help") }
     let word = if a.words.len() == 0 { "help" } else { a.words[0].clone() }
