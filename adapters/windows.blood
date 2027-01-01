@@ -8,6 +8,7 @@ pub shareable extern service Attributes {
 
 pub layer LiveCloud: whitecell.app.Cloud needs { Attributes } {
     fn is_away(path: str) -> bool {
+        if !(std.os.target() is .Windows) { return false }
         let flags = Attributes.of(std.sys.utf8_to_utf16_nul(path))
         // Offline, recall on open and recall on data access.
         flags != 0xffff_ffffu32 && flags & 0x0044_1000u32 != 0u32

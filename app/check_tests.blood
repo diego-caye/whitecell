@@ -87,17 +87,20 @@ priv fn listing(name: str) -> Vec<u8> {
     index
 }
 
+/// A path from the top of the disk, written as this system does.
+priv fn on_disk(rest: str) -> str { if on_windows() { "C:\\${rest.replace("/", "\\")}" } else { "/$rest" } }
+
 test "a whole check-up, from the folder to the findings" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.tasks.Tasks.Deterministic, Cloud.Fixed(["C:\\p\\notes\\cloud.txt"]), Jobs.Fixed(1, true) } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.tasks.Tasks.Deterministic, Cloud.Fixed([on_disk("p/notes/cloud.txt")]), Jobs.Fixed(1, true) } {
         std.sys.Clock.Test.advance(std.time.seconds(1798756268))
         let key = invent()
-        for dir in ["C:/p/web/.git/refs/remotes", "C:/p/notes"] { std.sys.Fs.make_dir_all(dir)? }
-        std.sys.Fs.write("C:/p/web/.git/index", listing("settings.env"))?
-        std.sys.write_text("C:/p/web/.git/config", "[remote \"origin\"]\n\turl = https://github.com/ana/web.git\n")?
-        std.sys.write_text("C:/p/web/settings.env", "GITHUB=$key\n")?
-        std.sys.write_text("C:/p/web/run.log", "started with $key\n")?
-        std.sys.write_text("C:/p/notes/cloud.txt", key)?
-        hunt("Test", ["C:\\p"], "/out.jsonl", 0, 0, 1)?
+        for dir in [on_disk("p/web/.git/refs/remotes"), on_disk("p/notes")] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.Fs.write(on_disk("p/web/.git/index"), listing("settings.env"))?
+        std.sys.write_text(on_disk("p/web/.git/config"), "[remote \"origin\"]\n\turl = https://github.com/ana/web.git\n")?
+        std.sys.write_text(on_disk("p/web/settings.env"), "GITHUB=$key\n")?
+        std.sys.write_text(on_disk("p/web/run.log"), "started with $key\n")?
+        std.sys.write_text(on_disk("p/notes/cloud.txt"), key)?
+        hunt("Test", [on_disk("p")], "/out.jsonl", 0, 0, 1)?
         let h = told("/out.jsonl")
         assert h.done && h.who == "Test" && h.away == 1 && h.spots.len() == 2
         // The same key in both files is one finding, as urgent as its worst place.
@@ -106,7 +109,7 @@ test "a whole check-up, from the folder to the findings" {
         assert h.spots[shared].path.ends_with("settings.env") && h.spots[shared].sent && !h.spots[1 - shared].tracked
         assert !(std.sys.Fs.read_text("/out.jsonl") ?? "").contains(key)
         // Going on after a crash passes over the files already read and does not use their numbers again.
-        hunt("Test", ["C:\\p"], "/rest.jsonl", h.files - 1, 40, 1)?
+        hunt("Test", [on_disk("p")], "/rest.jsonl", h.files - 1, 40, 1)?
         for s in told("/rest.jsonl").spots { assert s.id >= 40 }
     }
 }
@@ -114,9 +117,9 @@ test "a whole check-up, from the folder to the findings" {
 test "a check-up ends when nobody is waiting for it" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.tasks.Tasks.Deterministic, Cloud.Fixed([]), Jobs.Fixed(1, false) } {
         std.sys.Clock.Test.advance(std.time.seconds(1798756268))
-        std.sys.Fs.make_dir_all("C:/p")?
-        std.sys.write_text("C:/p/a.txt", invent())?
-        hunt("Test", ["C:\\p"], "/out.jsonl", 0, 0, 1)?
+        std.sys.Fs.make_dir_all(on_disk("p"))?
+        std.sys.write_text(on_disk("p/a.txt"), invent())?
+        hunt("Test", [on_disk("p")], "/out.jsonl", 0, 0, 1)?
         assert !told("/out.jsonl").finished
     }
 }

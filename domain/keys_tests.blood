@@ -116,6 +116,11 @@ test "the place says how urgent a key is" {
     assert place_of("C:\\Users\\ana\\AppData\\Roaming\\Code\\User\\History\\1a2b\\x.py") == Place.History
     assert place_of("C:\\Users\\ana\\.claude\\projects\\x\\1.jsonl") == Place.Chat
     assert place_of("C:\\Users\\ana\\.claude\\.credentials.json") == Place.Store
+    assert place_of("/home/ana/web/.env") == Place.Settings && place_of("/home/ana/.bash_history") == Place.Console
+    assert place_of("/home/ana/.config/some app/session") == Place.Store && place_of("/home/ana/.local/share/Trash/files/a.txt") == Place.Trash
+    assert place_of("/tmp/a.txt") == Place.Temporary && place_of("/home/ana/web/tmp/a.txt") == Place.Project
+    // At the top of the disk only: `dev` is also where many people keep their projects.
+    assert is_dull("/", "proc") && is_dull("/", "dev") && !is_dull("/home/ana", "dev") && !is_dull("D:\\", "dev") && is_dull("C:\\", "Windows")
     assert place_of("C:\\Users\\ana\\.ssh\\id_ed25519") == Place.Store
     assert place_of("C:\\Users\\ana\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt") == Place.Console
     assert place_of("C:/Users/ana/Downloads/notes.txt") == Place.Downloads

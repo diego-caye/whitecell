@@ -24,17 +24,17 @@ test "a project's server is told without the key it may carry" {
 
 test "a working copy made with git worktree belongs to its project" {
     provide { std.sys.MemFs } {
-        for dir in ["C:/web/.git/worktrees/fix", "C:/fix/src"] { std.sys.Fs.make_dir_all(dir)? }
-        std.sys.write_text("C:/web/.git/config", "[remote \"origin\"]\n\turl = https://github.com/ana/web.git\n")?
-        std.sys.Fs.write("C:/web/.git/worktrees/fix/index", listing("src/a.env"))?
-        std.sys.write_text("C:/web/.git/worktrees/fix/commondir", "../..\n")?
-        std.sys.write_text("C:/fix/.git", "gitdir: C:/web/.git/worktrees/fix\n")?
+        for dir in [on_disk("web/.git/worktrees/fix"), on_disk("fix/src")] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text(on_disk("web/.git/config"), "[remote \"origin\"]\n\turl = https://github.com/ana/web.git\n")?
+        std.sys.Fs.write(on_disk("web/.git/worktrees/fix/index"), listing("src/a.env"))?
+        std.sys.write_text(on_disk("web/.git/worktrees/fix/commondir"), "../..\n")?
+        std.sys.write_text(on_disk("fix/.git"), "gitdir: ${on_disk("web/.git/worktrees/fix")}\n")?
         let projects = Projects {}
-        let git = projects.ask("C:\\fix\\src\\a.env")
+        let git = projects.ask(on_disk("fix/src/a.env"))
         assert git.kept && git.remote == "https://github.com/ana/web.git" && !git.sent
-        assert !projects.ask("C:\\fix\\src\\b.env").kept && !projects.ask("C:\\other.env").kept
-        std.sys.write_text("C:/web/.git/packed-refs", "0123 refs/remotes/origin/main\n")?
+        assert !projects.ask(on_disk("fix/src/b.env")).kept && !projects.ask(on_disk("other.env")).kept
+        std.sys.write_text(on_disk("web/.git/packed-refs"), "0123 refs/remotes/origin/main\n")?
         let again = Projects {}
-        assert again.ask("C:\\fix\\src\\a.env").sent
+        assert again.ask(on_disk("fix/src/a.env")).sent
     }
 }

@@ -39,7 +39,7 @@ pub fn place_of(path: str) -> Place {
     let name = leaf(p)
     for s in STORES { if p.contains(s) { return .Store } }
     if p.contains("\\.ssh\\") { return .Store }
-    if p.contains("\\$$recycle.bin\\") { return .Trash }
+    if p.contains("\\$$recycle.bin\\") || p.contains("\\.local\\share\\trash\\") { return .Trash }
     if p.contains("\\user\\history\\") || p.contains("\\localhistory\\") || p.contains("\\.history\\") || p.contains("\\globalstorage\\") || p.contains("\\workspacestorage\\") { return .History }
     if name.contains("consolehost_history") || name.ends_with("_history") { return .Console }
     for c in CHATS { if p.contains(c) { return .Chat } }
@@ -53,9 +53,10 @@ pub fn place_of(path: str) -> Place {
     if is_settings(name) { return .Settings }
     if one_of(e, ["html", "htm", "mhtml"]) { return .Page }
     if p.contains("\\downloads\\") || p.contains("\\desktop\\") || p.contains("\\descargas\\") || p.contains("\\escritorio\\") { return .Downloads }
-    if p.contains("\\appdata\\local\\temp\\") { return .Temporary }
+    if p.contains("\\appdata\\local\\temp\\") || path.starts_with("/tmp/") || path.starts_with("/var/tmp/") { return .Temporary }
     // There, each program keeps its own things. People write in the notes of Windows.
     if p.contains("\\appdata\\") && !p.contains("stickynotes") { return .Store }
+    if path.starts_with("/") && (p.contains("\\.config\\") || p.contains("\\.local\\share\\")) { return .Store }
     .Project
 }
 
@@ -87,6 +88,9 @@ priv const DULL: [str; 35] = [
 /// Only at the top of a disk: people's own folders hold others with these names.
 priv const SYSTEM: [str; 5] = ["windows", "program files", "program files (x86)", "system volume information", "recovery"]
 
+/// The same on Linux and macOS, where the first ones are not even files.
+priv const UNIX_SYSTEM: [str; 12] = ["proc", "sys", "dev", "run", "boot", "usr", "lib", "lib64", "bin", "sbin", "snap", "nix"]
+
 /// Programs that somebody installed, by the end of their folder.
 priv const INSTALLED: [str; 11] = [
     "\\appdata\\local\\programs", "\\appdata\\local\\npm-cache", "\\appdata\\roaming\\python", "\\appdata\\local\\pip", "\\appdata\\local\\pnpm", "\\roblox\\versions", "\\google\\cloud sdk"
@@ -97,7 +101,8 @@ priv const INSTALLED: [str; 11] = [
 pub fn is_dull(dir: str, name: str) -> bool {
     let low = std.text.lower(name)
     // What hangs straight from a disk, such as `C:\`.
-    if one_of(low, DULL) || (dir.len() <= 3 && one_of(low, SYSTEM)) { return true }
+    if one_of(low, DULL) { return true }
+    if if dir == "/" { one_of(low, UNIX_SYSTEM) } else { dir.len() <= 3 && one_of(low, SYSTEM) } { return true }
     let whole = "${std.text.lower(dir)}\\$low".replace("/", "\\")
     for end in INSTALLED { if whole.ends_with(end) { return true } }
     false

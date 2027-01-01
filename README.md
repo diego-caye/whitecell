@@ -177,14 +177,18 @@ Add `--json` for programs and `--as NAME` to say who is asking. `check` answers 
 
 The last 12 check-ups are kept in `%LOCALAPPDATA%\WhiteCell\checks`, with the keys masked.
 
+**On Linux** the commands and the MCP server work too, and keep the check-ups in `~/.local/share/whitecell/checks`. Tried on Debian 13 with seven of the projects above: the findings are the same ones as on Windows, line by line. The window is only for Windows.
+
 ## Build it
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.28, which uses LLVM to compile. It runs on 64-bit Windows.
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28, which uses LLVM to compile. On 64-bit Windows:
 
 ```powershell
 blood build whitecell_window.main -o WhiteCell.exe   # the window
 blood build whitecell.main -o bin\whitecell.exe      # the commands and the MCP server
 ```
+
+On Linux, with `clang` and `lld` installed, only the second: `blood build whitecell.main -o whitecell`.
 
 Keep the `scripts` and `bin` folders next to `WhiteCell.exe`. To use it on another computer, also put the 64-bit `vcruntime140.dll` from the Visual C++ Redistributable next to each program; without it, they do not start on a freshly installed Windows.
 

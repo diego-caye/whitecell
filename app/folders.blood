@@ -14,8 +14,21 @@ pub fn home() -> str needs { std.sys.Process } {
     std.path.parent_in(std.path.host_flavor(), me) ?? "."
 }
 
+/// Whether this is Windows, where a path is the same in capitals.
+pub fn on_windows() -> bool { std.os.target() is .Windows }
+
+/// A path as it is compared with others on this system.
+pub fn plain(path: str) -> str { if on_windows() { whitecell.domain.same_path(path) } else { path.clone() } }
+
+/// The name of the person using the computer, which is never told to an AI.
+pub fn user_name() -> str needs { std.sys.Env } { std.sys.Env.var(if on_windows() { "USERNAME" } else { "USER" }) ?? "" }
+
 /// Where the program keeps what is its own.
-pub fn data_dir() -> str needs { std.sys.Env } { join(std.sys.Env.var("LOCALAPPDATA") ?? ".", "WhiteCell") }
+pub fn data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("LOCALAPPDATA") is .Some(dir) { return join(dir, "WhiteCell") }
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && dir != "" { return join(dir, "whitecell") }
+    join(std.sys.Env.var("HOME") ?? ".", ".local/share/whitecell")
+}
 
 /// Where jobs leave their files.
 pub fn work_dir() -> str needs { std.sys.Env } { join(data_dir(), "work") }

@@ -57,7 +57,7 @@ priv fn list_readable(roots: Vec<str>, fd: std.os.Fd) -> (Vec<str>, u64) needs {
     let seen: Set<str> = Set.new()
     for r in roots {
         let root = std.path.normalize_in(std.path.host_flavor(), r)
-        if !seen.insert(whitecell.domain.same_path(root)) { continue }
+        if !seen.insert(plain(root)) { continue }
         if (try std.sys.Fs.stat(root)).ok() is .Some(st) {
             if st.kind is .Dir { level.push(root) } else if st.kind is .File { files.push(root) } else { unread += 1 }
         } else { unread += 1 }
@@ -68,7 +68,7 @@ priv fn list_readable(roots: Vec<str>, fd: std.os.Fd) -> (Vec<str>, u64) needs {
         for s in shelves {
             if s.unread { unread += 1 }
             for f in s.files { files.push(f.clone()) }
-            for d in s.folders { if roots.len() == 1 || !seen.contains(whitecell.domain.same_path(d)) { level.push(d.clone()) } }
+            for d in s.folders { if roots.len() == 1 || !seen.contains(plain(d)) { level.push(d.clone()) } }
         }
         tell(fd, .Found { files: files.len(), ready: false })?
     }
@@ -157,7 +157,7 @@ pub fn hunt(who: str, roots: Vec<str>, out: str, skip: u64, first: u64, parent: 
     tell(fd, .Began { who: who.clone(), at: std.time.wall_ns() / 1000000000, pid: std.sys.Process.pid().to_u64(), roots: roots.clone() })?
     let (files, unread) = list_readable(roots, fd)?
     tell(fd, .Found { files: files.len(), ready: true })?
-    let sight = whitecell.domain.Sight { user: std.sys.Env.var("USERNAME") ?? "", now: std.time.wall_ns() / 1000000000 }
+    let sight = whitecell.domain.Sight { user: user_name(), now: std.time.wall_ns() / 1000000000 }
     let numbers = whitecell.domain.numbers_from(first)
     let projects = Projects {}
     let bytes: u64 = 0
