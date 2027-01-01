@@ -119,6 +119,7 @@ test "the place says how urgent a key is" {
     assert place_of("/home/ana/web/.env") == Place.Settings && place_of("/home/ana/.bash_history") == Place.Console
     assert place_of("/home/ana/.config/some app/session") == Place.Store && place_of("/home/ana/.local/share/Trash/files/a.txt") == Place.Trash
     assert place_of("/tmp/a.txt") == Place.Temporary && place_of("/home/ana/web/tmp/a.txt") == Place.Project
+    assert code_kind("/tmp/web/api.py") == "py" && code_kind("C:\\Users\\ana\\AppData\\Local\\Temp\\x\\api.py") == ""
     // At the top of the disk only: `dev` is also where many people keep their projects.
     assert is_dull("/", "proc") && is_dull("/", "dev") && !is_dull("/home/ana", "dev") && !is_dull("D:\\", "dev") && is_dull("C:\\", "Windows")
     assert place_of("C:\\Users\\ana\\.ssh\\id_ed25519") == Place.Store

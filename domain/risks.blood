@@ -32,7 +32,8 @@ priv const FOREIGN: [str; 9] = ["\\appdata\\", "\\.vscode\\", "\\extensions\\", 
 pub fn code_kind(path: str) -> str {
     let p = std.text.lower(path).replace("/", "\\")
     match place_of(path) {
-        .Project | .Settings | .Downloads | .Page => {}
+        // On Linux, `/tmp` can hold a project. The temporary folder of Windows is left out below, with the rest of `AppData`.
+        .Project | .Settings | .Downloads | .Page | .Temporary => {}
         _ => return ""
     }
     for f in FOREIGN { if p.contains(f) { return "" } }
