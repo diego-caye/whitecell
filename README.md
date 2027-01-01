@@ -105,6 +105,10 @@ This is optional. **Ask Claude** sends up to 60 findings at a time: what each on
 
 ![Claude's answer: a summary of where to start, and its opinion under each finding](docs/answered.png)
 
+In a wide window the list stays on the left, and everything about the finding you press goes on the right:
+
+![The same answer in a wide window: the list on the left, and on the right a GitHub key with Claude's opinion and the three steps to cure it](docs/wide.png)
+
 There are two ways to do it, in the **Claude** screen, where you also choose the model and can try that it works.
 
 | | Your Claude subscription | An API key |

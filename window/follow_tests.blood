@@ -99,3 +99,12 @@ test "leftovers of closed windows are removed and those of open ones are not" {
         assert !std.sys.Fs.exists(left)?
     }
 }
+
+test "a check-up that cannot start goes back to choosing" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, whitecell.app.Jobs.Fixed(0, false) } {
+        let s = State { choosing: false }
+        s.hunt.add("p/web")
+        start_hunt(mut s, 0)
+        assert s.choosing && !s.busy() && s.notice != "" && s.hunt.targets.len() == 1
+    }
+}

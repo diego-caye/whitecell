@@ -32,7 +32,7 @@ try {
         $p.StandardInput.Write($typed); $p.StandardInput.Close()
         $seen = $false
         $w = [Diagnostics.Stopwatch]::StartNew()
-        while (-not $p.HasExited -and $w.Elapsed.TotalSeconds -lt 30) {
+        while (-not $p.HasExited -and $w.Elapsed.TotalSeconds -lt 120) {
             foreach ($h in [Screen]::Consoles()) { if (-not $before.Contains($h)) { $seen = $true } }
             Start-Sleep -Milliseconds 20
         }

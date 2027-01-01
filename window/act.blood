@@ -19,6 +19,7 @@ priv fn begin_hunt(mut s: State) needs { std.sys.Fs, std.sys.Process, whitecell.
     s.choosing = false
     s.only = .None
     s.open = Set.new()
+    s.chosen = .None
     s.left_out = Set.new()
     start_hunt(mut s, 0)
 }
@@ -110,7 +111,16 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             }
         }
         .Only(a) => s.only = if s.only == Option<whitecell.domain.Alarm>.Some(a) { .None } else { .Some(a) }
-        .Open(i) => if s.open.contains(i) { let _ = s.open.remove(i) } else { let _ = s.open.insert(i) }
+        .Open(i) => if s.open.contains(i) { let _ = s.open.remove(i) } else {
+            let _ = s.open.insert(i)
+            s.chosen = .Some(i)
+        }
+        .Choose(i) => {
+            // If the window gets narrow, the same one stays open.
+            s.chosen = .Some(i)
+            s.open = Set.new()
+            let _ = s.open.insert(i)
+        }
         .Reveal(i) => if i < s.hunt.spots.len() { whitecell.adapters.reveal(s.hunt.spots[i].path) }
         .OpenPage { page } => whitecell.adapters.open_page(page)
         .Save => save(mut s)

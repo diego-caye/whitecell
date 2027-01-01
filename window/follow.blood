@@ -66,6 +66,8 @@ priv fn start_hunt(mut s: State, skip: u64) needs { std.sys.Fs, std.sys.Process,
     if hand_over(mut s, text) is .Some(list) {
         let _ = launch(mut s, .Hunt, "keys", [list, "$skip", "${s.hunt.next_id()}"], "")
     }
+    // Without a job nothing would ever be read: back to choosing, where the notice says why.
+    if !(s.task is .Hunt) { s.choosing = true }
 }
 
 /// A check-up died: go on after the files it was reading and say how many those were.
@@ -90,6 +92,7 @@ priv fn end_hunt(mut s: State) needs { std.sys.Fs, std.sys.Process, whitecell.ap
     s.hunt.who = YOU
     s.hunt.took_ms = (std.sys.Clock.now() - s.began) / 1000000
     s.open = Set.new()
+    s.chosen = .None
     let path = whitecell.app.new_check()
     let _ = whitecell.app.recall(mut s.hunt, path)
     if (try whitecell.app.save_check(s.hunt, path)).ok() is .Some(_) {
@@ -115,6 +118,7 @@ priv fn show_check(mut s: State, path: str) needs { std.sys.Fs, std.sys.Clock } 
         if !same {
             s.only = .None
             s.open = Set.new()
+            s.chosen = .None
             s.left_out = Set.new()
         }
     } else { s.notice = "That check-up cannot be read any more." }

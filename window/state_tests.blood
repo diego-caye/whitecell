@@ -60,3 +60,24 @@ test "looking for Claude Code does not keep anyone waiting" {
     s.task = .Ask
     assert s.busy()
 }
+
+test "the glass and the letters grow with the window" {
+    assert glass_for(620.0) == glass_for(700.0) && glass_for(1040.0) > glass_for(740.0)
+    assert glass_for(3000.0) == glass_for(2000.0)
+    assert letters_for(900.0, 620.0) == 1.0 && letters_for(1120.0, 740.0) == 1.0
+    assert letters_for(1920.0, 1030.0) > 1.0 && letters_for(2560.0, 1390.0) > letters_for(1920.0, 1030.0)
+    // Wide but short: bigger letters would leave too few lines.
+    assert letters_for(2560.0, 700.0) == 1.0
+    assert !is_roomy(1120.0) && is_roomy(1920.0)
+    assert grown(13.5, 1.0) == 13.5 && grown(13.5, 1.12) == 15.0 && grown(13.0, 1.25) == 16.5
+}
+
+test "the details show what was chosen, or the first on the list" {
+    let s = State {}
+    assert s.in_detail([]) is .None
+    assert s.in_detail([4, 7]) == Option<u64>.Some(4)
+    s.chosen = .Some(7)
+    assert s.in_detail([4, 7]) == Option<u64>.Some(7)
+    // Hidden by a layer of the tube.
+    assert s.in_detail([4, 5]) == Option<u64>.Some(4)
+}

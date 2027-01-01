@@ -50,6 +50,8 @@ pub enum Msg {
     Look
     Only(whitecell.domain.Alarm)
     Open(u64)
+    /// Shows a finding in the column of details, when there is one.
+    Choose(u64)
     Reveal(u64)
     OpenPage { page: str }
     Save
@@ -85,6 +87,8 @@ pub struct State {
     pub only: Option<whitecell.domain.Alarm> = .None
     /// Findings whose details are shown. Opening one does not close the others, so nothing moves away.
     pub open: Set<u64> = Set.new()
+    /// The finding in the column of details, if one was chosen.
+    pub chosen: Option<u64> = .None
     pub screen: Screen = .Findings
     pub pasts: Vec<Past> = []
     pub all_pasts: bool = false
@@ -152,6 +156,12 @@ pub fn State.lines(mut s: State, fresh: str) -> Vec<str> {
     }
     s.tail = if whole || parts.len() == 0 { "" } else { parts[parts.len() - 1].clone() }
     out
+}
+
+/// The finding for the column of details, from those on the list: the one chosen or, if it is not there, the first.
+pub fn State.in_detail(s: State, rows: [u64]) -> Option<u64> {
+    if s.chosen is .Some(want) { for i in rows { if i == want { return .Some(i) } } }
+    if rows.len() > 0 { .Some(rows[0]) } else { .None }
 }
 
 /// Findings that Claude would be asked about now.

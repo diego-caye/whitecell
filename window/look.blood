@@ -5,9 +5,28 @@
 namespace whitecell_window
 
 pub const RAIL: f32 = 264.0
+/// From this width on, the details of a finding have their own column and the other screens, two.
+priv const ROOMY: f32 = 1380.0
+/// Nothing gets wider than this: lines would be too long to follow.
+pub const PAGE: f32 = 1560.0
 /// Bahnschrift, the letters of German road signs and instruments, comes with Windows.
 pub const HEAD: u8 = ui.FACE_USER
 pub const FIGURE: u8 = ui.FACE_USER + 1u8
+
+/// Whether a window this wide has room for two columns.
+pub fn is_roomy(width: f32) -> bool { width >= ROOMY }
+
+/// How much bigger the letters are in a window of this size: a large one is looked at from further away.
+pub fn letters_for(w: f32, h: f32) -> f32 {
+    if w >= 2300.0 && h >= 1200.0 { 1.25 } else if w >= 1800.0 && h >= 940.0 { 1.12 } else { 1.0 }
+}
+
+/// `pt` made `times` bigger, in half points. Letters are measured at their exact size but drawn in sixty-fourths of
+/// a point, and a line that is wider when drawn than when measured loses its end.
+pub fn grown(pt: f32, times: f32) -> f32 { (pt * times * 2.0).round() / 2.0 }
+
+/// A measure that grows with the letters.
+pub fn big(mut v: ui.View<Msg>, pt: f32) -> f32 { grown(pt, letters_for(v.width(), v.height())) }
 
 priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
@@ -34,13 +53,13 @@ pub fn tone(a: whitecell.domain.Alarm) -> ui.Color {
 
 /// Text that fills the width and breaks into lines.
 pub fn say(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, color: ui.Color) {
-    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
+    let st = v.style(ui.Style { font: ui.Font.sized(big(mut v, pt), face), color: .Some(color) })
     v.text_box(key, text, .Fill, .Hug, st)
 }
 
 /// Text as wide as its letters.
 pub fn tag(mut v: ui.View<Msg>, key: str, text: str, pt: f32, face: u8, color: ui.Color) {
-    let st = v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
+    let st = v.style(ui.Style { font: ui.Font.sized(big(mut v, pt), face), color: .Some(color) })
     v.text(key, text, st)
 }
 
@@ -87,12 +106,12 @@ pub fn rule(mut v: ui.View<Msg>, key: str) {
 pub enum Kind { Main, Plain, Quiet }
 
 /// The space above one line of text that leaves it centred in a box `h` tall.
-priv fn middle(h: f32, pt: f32) -> f32 { (h - pt * 1.33) / 2.0 }
+pub fn middle(h: f32, pt: f32) -> f32 { (h - pt * 1.33) / 2.0 }
 
 pub fn push(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, enabled: bool, move msg: Msg) {
-    let h: f32 = if kind is .Main { 38.0 } else if kind is .Plain { 34.0 } else { 28.0 }
-    let pt: f32 = if kind is .Main { 14.0 } else { 13.0 }
-    let side: f32 = if kind is .Main { 20.0 } else if kind is .Plain { 14.0 } else { 9.0 }
+    let h = big(mut v, if kind is .Main { 38.0 } else if kind is .Plain { 34.0 } else { 28.0 })
+    let pt = big(mut v, if kind is .Main { 14.0 } else { 13.0 })
+    let side = big(mut v, if kind is .Main { 20.0 } else if kind is .Plain { 14.0 } else { 9.0 })
     let (bg, over, fg) = match kind {
         .Main => (ink(), rgb(0x43343b), paper())
         .Plain => (paper(), wash(), ink())
@@ -120,11 +139,13 @@ pub fn push(mut v: ui.View<Msg>, key: str, label: str, kind: Kind, enabled: bool
 }
 
 pub fn field_look(mut v: ui.View<Msg>, blank: bool) -> ui.FieldSpec {
+    let h = big(mut v, 36.0)
+    let font = ui.Font.sized(big(mut v, 14.0), ui.FACE_REGULAR)
     let st = v.style(ui.Style {
-        bg: .Some(paper()), border_w: 1.0, border: .Some(glass()), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0)
+        font, bg: .Some(paper()), border_w: 1.0, border: .Some(glass()), radius: 8.0, pad: ui.Insets.xy(12.0, 8.0)
         color: .Some(if blank { soft() } else { ink() }), caret_ink: .Some(ink())
     })
-    ui.FieldSpec { style: st, h: .Fixed { pt: 36.0 } }
+    ui.FieldSpec { style: st, h: .Fixed { pt: h } }
 }
 
 /// A line of code or a command, on its own ground.

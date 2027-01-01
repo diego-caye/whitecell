@@ -28,7 +28,8 @@ priv fn plan_line(s: State) -> str {
 
 priv fn rail(s: State, mut v: ui.View<Msg>) {
     let side = v.style(ui.Style { bg: .Some(tray()), pad: ui.Insets { left: 18.0, top: 12.0, right: 14.0, bottom: 14.0 } })
-    v.col("rail", ui.Box { w: .Fixed { pt: RAIL }, h: .Fill, gap: 4.0, style: side }) { mut v =>
+    let wide = big(mut v, RAIL)
+    v.col("rail", ui.Box { w: .Fixed { pt: wide }, h: .Fill, gap: 4.0, style: side }) { mut v =>
         v.row("brand", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
             logo(mut v, "logo", 24.0)
             tag(mut v, "name", "WhiteCell", 16.0, HEAD, ink())
@@ -61,19 +62,22 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(paper()), color: .Some(ink()) })
     v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
         rail(s, mut v)
-        v.col("main", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: 32.0, top: TOP, right: 28.0, bottom: 20.0 } }) { mut v =>
-            if s.notice != "" {
-                say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, match s.mood { .Good => well(), .Plain => ink(), .Bad => blood() })
-                v.describe_live_polite()
-            }
-            match s.screen {
-                .Findings => {
-                    visitor(s, mut v)
-                    findings(s, mut v)
+        let most = big(mut v, PAGE)
+        v.col("main", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 32.0, top: TOP, right: 28.0, bottom: 20.0 } }) { mut v =>
+            v.col("page", ui.Box { h: .Fill, gap: 14.0, max_w: most }) { mut v =>
+                if s.notice != "" {
+                    say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, match s.mood { .Good => well(), .Plain => ink(), .Bad => blood() })
+                    v.describe_live_polite()
                 }
-                .Claude => claude(s, mut v)
-                .Send => send_screen(s, mut v)
-                .Connect => connect(s, mut v)
+                match s.screen {
+                    .Findings => {
+                        visitor(s, mut v)
+                        findings(s, mut v)
+                    }
+                    .Claude => claude(s, mut v)
+                    .Send => send_screen(s, mut v)
+                    .Connect => connect(s, mut v)
+                }
             }
         }
     }

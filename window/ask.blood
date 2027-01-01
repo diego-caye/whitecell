@@ -27,11 +27,13 @@ priv fn models(s: State, names: Vec<str>, mut v: ui.View<Msg>) {
                 for i in r * per..(r + 1) * per {
                     if i >= names.len() { break }
                     let on = names[i] == s.choice.model()
+                    let pt = big(mut v, 13.0)
+                    let tall = big(mut v, 30.0)
                     let st = v.style(ui.Style {
-                        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), radius: 15.0, pad: ui.Insets.xy(14.0, 6.5)
+                        font: ui.Font.sized(pt, ui.FACE_SEMIBOLD), radius: 15.0, pad: ui.Insets.xy(14.0, middle(tall, pt))
                         bg: .Some(if on { ink() } else { tray() }), hover_bg: .Some(if on { ink() } else { line() }), color: .Some(if on { paper() } else { ink() })
                     })
-                    v.button_box(names[i], names[i], .Hug, .Fixed { pt: 30.0 }, st, .Model { name: names[i].clone() })
+                    v.button_box(names[i], names[i], .Hug, .Fixed { pt: tall }, st, .Model { name: names[i].clone() })
                 }
             }
         }
@@ -60,8 +62,8 @@ priv fn limits(s: State, mut v: ui.View<Msg>) {
             let gone = s.choice.limits[i].resets <= s.now
             v.col_ix(i, ui.Box { gap: 5.0 }) { mut v =>
                 v.row("w", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.row("n", ui.Box { w: .Fixed { pt: 90.0 } }) { mut v => tag(mut v, "t", s.choice.limits[i].name, 13.0, ui.FACE_SEMIBOLD, ink()) }
-                    v.row("p", ui.Box { w: .Fixed { pt: 44.0 } }) { mut v => tag(mut v, "t", if gone { "?" } else { "$used%" }, 15.0, HEAD, if used >= 90 && !gone { blood() } else { ink() }) }
+                    v.row("n", ui.Box { w: .Fixed { pt: big(mut v, 90.0) } }) { mut v => tag(mut v, "t", s.choice.limits[i].name, 13.0, ui.FACE_SEMIBOLD, ink()) }
+                    v.row("p", ui.Box { w: .Fixed { pt: big(mut v, 44.0) } }) { mut v => tag(mut v, "t", if gone { "?" } else { "$used%" }, 15.0, HEAD, if used >= 90 && !gone { blood() } else { ink() }) }
                     say(mut v, "r", hours(s.choice.limits[i].resets - s.now), 12.5, ui.FACE_REGULAR, soft())
                 }
                 let track = v.style(ui.Style { bg: .Some(line()), radius: 3.0, clip_children: true })
@@ -111,10 +113,14 @@ priv fn by_plan(s: State, mut v: ui.View<Msg>) {
         else if s.code == "signed out" { push(mut v, "in", "Sign in", .Main, !s.busy(), .SignIn) }
         else {
             push(mut v, "test", "Test it", .Main, !s.busy(), .Test)
-            if s.sign != "token" { push(mut v, "in", "Sign in with another account", .Quiet, !s.busy(), .SignIn) }
+            if s.code == "ready" && s.sign != "token" { push(mut v, "in", "Sign in with another account", .Quiet, !s.busy(), .SignIn) }
         }
     }
     told(s, mut v)
+}
+
+/// The choices that go with the plan, and what to know about it.
+priv fn about_plan(s: State, mut v: ui.View<Msg>) {
     models(s, ["opus", "sonnet", "haiku"], mut v)
     limits(s, mut v)
     say(mut v, "note", "Claude Code signs in by itself, in its own window. WhiteCell never sees your account or your token, and does not keep them: Anthropic does not let other programs do that. If you prefer a token, run \"claude setup-token\" in a terminal and save the result in the Windows variable CLAUDE_CODE_OAUTH_TOKEN.", 12.5, ui.FACE_REGULAR, soft())
@@ -122,7 +128,7 @@ priv fn by_plan(s: State, mut v: ui.View<Msg>) {
 
 priv fn secret(s: State, mut v: ui.View<Msg>, name: str, which: Secret) {
     v.row(name, ui.Box { gap: 12.0, align: .Center }) { mut v =>
-        v.row("n", ui.Box { w: .Fixed { pt: 140.0 } }) { mut v => tag(mut v, "t", name, 13.0, ui.FACE_SEMIBOLD, ink()) }
+        v.row("n", ui.Box { w: .Fixed { pt: big(mut v, 140.0) } }) { mut v => tag(mut v, "t", name, 13.0, ui.FACE_SEMIBOLD, ink()) }
         let shown = match which { .Key => covered(s.key), .Password => covered(s.password), .Again => covered(s.again) }
         let look = field_look(mut v, shown.value == "")
         v.text_field("f", name, shown, look, { move change => Msg.Edit { which, change } })
@@ -141,10 +147,6 @@ priv fn by_key(s: State, mut v: ui.View<Msg>) {
             push(mut v, "forget", if s.forgetting { "Yes, delete it" } else { "Delete the key" }, .Quiet, !s.busy(), .Forget)
         }
         told(s, mut v)
-        let names = s.models.clone()
-        if names.len() == 0 { names.push(s.choice.key_model.clone()) }
-        models(s, names, mut v)
-        say(mut v, "note", "WhiteCell does not keep the password: it asks for it each time. If you forget it, delete the key and create another.", 12.5, ui.FACE_REGULAR, soft())
         return
     }
     say(mut v, "how", "Create a key only for WhiteCell on Anthropic's page, with a low spending limit, and paste it here. It is billed apart from Claude Pro or Max.", 13.0, ui.FACE_REGULAR, soft())
@@ -156,18 +158,46 @@ priv fn by_key(s: State, mut v: ui.View<Msg>) {
         push(mut v, "save", "Test and save", .Main, !s.busy() && s.key.value != "" && s.password.value != "", .SaveKey)
     }
     told(s, mut v)
-    say(mut v, "note", "The key is encrypted twice: with your password, of 10 characters or more, and with your Windows account. A virus that copies the file gets nothing without the password. WhiteCell does not keep the password: it asks for it each time.", 12.5, ui.FACE_REGULAR, soft())
 }
 
+priv fn about_key(s: State, mut v: ui.View<Msg>) {
+    if s.has_key {
+        let names = s.models.clone()
+        if names.len() == 0 { names.push(s.choice.key_model.clone()) }
+        models(s, names, mut v)
+        say(mut v, "note", "WhiteCell does not keep the password: it asks for it each time. If you forget it, delete the key and create another.", 12.5, ui.FACE_REGULAR, soft())
+    } else { say(mut v, "note", "The key is encrypted twice: with your password, of 10 characters or more, and with your Windows account. A virus that copies the file gets nothing without the password. WhiteCell does not keep the password: it asks for it each time.", 12.5, ui.FACE_REGULAR, soft()) }
+}
+
+priv fn about_way(s: State, mut v: ui.View<Msg>) { if s.way == "api" { about_key(s, mut v) } else { about_plan(s, mut v) } }
+
 pub fn claude(s: State, mut v: ui.View<Msg>) {
-    v.scroll("claude", ui.Box { h: .Fill, gap: 16.0, max_w: 660.0 }) { mut v =>
+    let roomy = is_roomy(v.width())
+    let most = big(mut v, if roomy { 1260.0 } else { 660.0 })
+    v.scroll("claude", ui.Box { h: .Fill, gap: 16.0, max_w: most }) { mut v =>
         title(mut v, "How to ask Claude")
-        say(mut v, "d", "Claude can say which findings are real and which to change first. It never gets the keys, and you see the text before it is sent.", 14.0, ui.FACE_REGULAR, soft())
-        v.row("ways", ui.Box { gap: 10.0 }) { mut v =>
-            option_row(mut v, "code", "My Claude plan", "Through Claude Code. No extra cost: it counts towards your plan's limits.", s.way == "code", .Way { way: "code" })
-            option_row(mut v, "api", "An API key", if s.has_key { "Billed for each question, usually a few cents." } else { "Billed for each question, usually a few cents. Used once a key is saved." }, s.way == "api", .Way { way: "api" })
+        v.row("two", ui.Box { gap: 56.0 }) { mut v =>
+            v.col("how", ui.Box { gap: 16.0 }) { mut v =>
+                say(mut v, "d", "Claude can say which findings are real and which to change first. It never gets the keys, and you see the text before it is sent.", 14.0, ui.FACE_REGULAR, soft())
+                v.row("ways", ui.Box { gap: 10.0 }) { mut v =>
+                    option_row(mut v, "code", "My Claude plan", "Through Claude Code. No extra cost: it counts towards your plan's limits.", s.way == "code", .Way { way: "code" })
+                    option_row(mut v, "api", "An API key", if s.has_key { "Billed for each question, usually a few cents." } else { "Billed for each question, usually a few cents. Used once a key is saved." }, s.way == "api", .Way { way: "api" })
+                }
+                if s.way == "api" { by_key(s, mut v) } else { by_plan(s, mut v) }
+                if !roomy { about_way(s, mut v) }
+            }
+            if roomy { v.col("about", ui.Box { gap: 20.0 }) { mut v => about_way(s, mut v) } }
         }
-        if s.way == "api" { by_key(s, mut v) } else { by_plan(s, mut v) }
+    }
+}
+
+/// One finding as Claude will read it.
+priv fn going_row(s: State, i: u64, mut v: ui.View<Msg>) {
+    let out = s.left_out.contains(i)
+    let st = v.style(ui.Style { bg: .Some(wash()), radius: 10.0, pad: ui.Insets.xy(14.0, 10.0), opacity: if out { 0.45 } else { 1.0 } })
+    v.row_ix(i, ui.Box { gap: 12.0, style: st }) { mut v =>
+        say(mut v, "t", s.hunt.sheet_item(i, s.user).trim(), 12.0, ui.FACE_MONO, ink())
+        push(mut v, "out", if out { "Send it" } else { "Leave out" }, .Quiet, !s.busy(), .LeaveOut(i))
     }
 }
 
@@ -179,12 +209,10 @@ pub fn send_screen(s: State, mut v: ui.View<Msg>) {
     title(mut v, "This is what Claude will get")
     say(mut v, "d", "The keys, your user name and e-mail addresses were taken out: it says [KEY] where each key was. File names, server addresses and the rest of each line are there, so leave out anything you do not want to send.", 14.0, ui.FACE_REGULAR, soft())
     v.scroll("items", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-        for i in all {
-            let out = s.left_out.contains(i)
-            let st = v.style(ui.Style { bg: .Some(wash()), radius: 10.0, pad: ui.Insets.xy(14.0, 10.0), opacity: if out { 0.45 } else { 1.0 } })
-            v.row_ix(i, ui.Box { gap: 12.0, style: st }) { mut v =>
-                say(mut v, "t", s.hunt.sheet_item(i, s.user).trim(), 12.0, ui.FACE_MONO, ink())
-                push(mut v, "out", if out { "Send it" } else { "Leave out" }, .Quiet, !s.busy(), .LeaveOut(i))
+        let per: u64 = if is_roomy(v.width()) { 2 } else { 1 }
+        for r in 0..(all.len() + per - 1) / per {
+            v.row_ix(r, ui.Box { gap: 8.0 }) { mut v =>
+                for k in r * per..(r + 1) * per { if k < all.len() { going_row(s, all[k], mut v) } else { v.spacer("none", .Fill, .Fixed { pt: 1.0 }) } }
             }
         }
     }
@@ -216,15 +244,30 @@ priv fn recipe(s: State, mut v: ui.View<Msg>, key: str, name: str, about: str, t
     }
 }
 
+priv fn from_terminal(s: State, mut v: ui.View<Msg>) {
+    recipe(s, mut v, "terminal", "From a terminal", "The same program has plain commands, for scripts or for an AI without MCP.", "\"${s.commands}\" help")
+}
+
 /// How another AI can use WhiteCell.
 pub fn connect(s: State, mut v: ui.View<Msg>) {
     let add = "claude mcp add --scope user whitecell -- \"${s.commands}\" mcp"
     let other = "{\"mcpServers\":{\"whitecell\":{\"command\":\"${s.commands.replace("\\", "\\\\")}\",\"args\":[\"mcp\"]}}}"
-    v.scroll("connect", ui.Box { h: .Fill, gap: 14.0, max_w: 700.0 }) { mut v =>
+    let roomy = is_roomy(v.width())
+    let most = big(mut v, if roomy { 1260.0 } else { 700.0 })
+    v.scroll("connect", ui.Box { h: .Fill, gap: 14.0, max_w: most }) { mut v =>
         title(mut v, "Let another AI use WhiteCell")
-        say(mut v, "d", "Claude Code, Codex or any program that speaks MCP can ask for check-ups by itself, read the findings and leave its opinion on each one. What it does shows up here as it happens. It gets the keys masked, like you.", 14.0, ui.FACE_REGULAR, soft())
-        recipe(s, mut v, "code", "Claude Code", "Run this once in a terminal. Then ask it, for example, \"check this project with WhiteCell\".", add)
-        recipe(s, mut v, "other", "Other programs", "Add this to their MCP settings.", other)
-        recipe(s, mut v, "terminal", "From a terminal", "The same program has plain commands, for scripts or for an AI without MCP.", "\"${s.commands}\" help")
+        let line = big(mut v, 760.0)
+        v.col("d", ui.Box { max_w: line }) { mut v => say(mut v, "t", "Claude Code, Codex or any program that speaks MCP can ask for check-ups by itself, read the findings and leave its opinion on each one. What it does shows up here as it happens. It gets the keys masked, like you.", 14.0, ui.FACE_REGULAR, soft()) }
+        v.row("two", ui.Box { gap: 48.0 }) { mut v =>
+            v.col("one", ui.Box { gap: 14.0 }) { mut v =>
+                recipe(s, mut v, "code", "Claude Code", "Run this once in a terminal. Then ask it, for example, \"check this project with WhiteCell\".", add)
+                if roomy { from_terminal(s, mut v) }
+                else {
+                    recipe(s, mut v, "other", "Other programs", "Add this to their MCP settings.", other)
+                    from_terminal(s, mut v)
+                }
+            }
+            if roomy { v.col("other", ui.Box { gap: 14.0 }) { mut v => recipe(s, mut v, "other", "Other programs", "Add this to their MCP settings.", other) } }
+        }
     }
 }
