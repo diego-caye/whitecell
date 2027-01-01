@@ -54,6 +54,7 @@ pub enum Msg {
     Choose(u64)
     Reveal(u64)
     OpenPage { page: str }
+    OpenVariables
     Save
     Go(Screen)
     Way { way: str }
@@ -67,6 +68,9 @@ pub enum Msg {
     Send
     See { path: str }
     Copy { text: str }
+    /// Goes to a stop of the tour, and leaves it.
+    Tour(u64)
+    EndTour
 }
 
 pub struct State {
@@ -128,6 +132,8 @@ pub struct State {
     /// Where the console program is, and what was just copied.
     pub commands: str = ""
     pub copied: str = ""
+    /// The stop of the tour being shown.
+    pub tour: Option<u64> = .None
 }
 
 /// Whether something is being done that the user has to wait for or cancel. Looking for Claude Code is not:

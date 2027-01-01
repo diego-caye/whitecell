@@ -42,6 +42,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\leaky_repo.ps1 C:\leak
 
 ## Check your files
 
+The first time you open it, WhiteCell shows you around with an example: where to choose a folder, how to read the tube, how a finding is cured. It takes a minute, **Skip** or Esc leaves it, and **Show me how it works** brings it back.
+
+![The tour at its fourth stop: a finding lit up with its steps, and a card that explains it](docs/tour.png)
+
 1. Open WhiteCell and press **Choose a folder**, or **Add my whole user folder**. You can also drag a project's folder onto the program's icon.
 2. Press **Start check-up**. The tube fills while your files are read, and then settles in layers with the most urgent at the bottom. Press a layer to see only what is in it.
 3. Press a finding to see every place where it is and how to cure it, step by step.
@@ -127,7 +131,7 @@ irm https://claude.ai/install.ps1 | iex
 
 **The easy way** is to sign in: open the **Claude** screen, choose **My Claude plan** and press **Sign in**. Your browser opens, you accept, and that is all.
 
-**With a token**, if you prefer not to leave Claude Code signed in on that computer:
+**With a token**, if you prefer not to leave Claude Code signed in on that computer. The **Claude** screen has these steps too, with buttons to copy what you need:
 
 1. Run `claude setup-token` in a terminal. Your browser opens; accept there, and the token is printed in the terminal. It lasts a year.
 2. Copy it right away: Claude Code does not save it anywhere.
@@ -139,7 +143,7 @@ irm https://claude.ai/install.ps1 | iex
      .\WhiteCell.exe
      ```
 
-   - **For good.** Search *environment variables* in the Start menu, open *Edit environment variables for your account*, and create `CLAUDE_CODE_OAUTH_TOKEN` with the token as its value. Then open WhiteCell again. Any program you run can read it there.
+   - **For good.** Press **Open the Windows variables** in the **Claude** screen. In the upper list press *New*, and create `CLAUDE_CODE_OAUTH_TOKEN` with the token as its value. Then close WhiteCell and open it again. Any program you run can read it there.
 4. In the **Claude** screen press **Test it**. It should say *Claude Code is installed and has a token*, and how much of your plan is used.
 
 ![The Claude screen: the plan is chosen, Claude Code has a token, and two bars show how much of the plan is used](docs/claude.png)

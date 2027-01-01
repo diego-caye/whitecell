@@ -54,6 +54,10 @@ priv fn go(mut s: State, to: Screen) needs { std.sys.Fs, std.sys.Process, whitec
 /// Applies one action of the user or the clock.
 pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process, whitecell.app.Jobs, std.sys.Env, std.sys.Clock } {
     let quiet = msg is .Tick || msg is .Look
+    if s.tour is .Some(_) && !quiet && !(msg is .Tour(_) || msg is .EndTour) {
+        s.step_on(msg)
+        return
+    }
     if !quiet {
         s.notice = ""
         s.mood = .Bad
@@ -123,6 +127,7 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
         }
         .Reveal(i) => if i < s.hunt.spots.len() { whitecell.adapters.reveal(s.hunt.spots[i].path) }
         .OpenPage { page } => whitecell.adapters.open_page(page)
+        .OpenVariables => whitecell.adapters.open_variables()
         .Save => save(mut s)
         .Go(to) => go(mut s, to)
         .Way { way } => if !s.busy() {
@@ -173,6 +178,8 @@ pub fn act(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.
             whitecell.adapters.copy(text)
             s.copied = text
         }
+        .Tour(n) => if !s.busy() && n < STOPS { s.tour = .Some(n) }
+        .EndTour => end_tour(mut s)
     }
     if s.serial != before && !(s.task is .Idle) { cmds.after(std.time.millis(PACE_MS), .Tick) }
 }
@@ -190,6 +197,7 @@ pub fn open(chosen: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.P
     look_for_key(mut s)
     if s.choice.way == "api" && !s.has_key { s.choice.way = "code" }
     look_around(mut s)
+    if is_new(s) { s.tour = .Some(0) }
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.font(HEAD, "Bahnschrift", 2)

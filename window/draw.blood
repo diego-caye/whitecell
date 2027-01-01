@@ -35,7 +35,7 @@ priv fn rail(s: State, mut v: ui.View<Msg>) {
             tag(mut v, "name", "WhiteCell", 16.0, HEAD, ink())
         }
         v.spacer("air", .Fill, .Fixed { pt: 16.0 })
-        tube(s, mut v)
+        lit(s, .Tube, mut v, "sample", ui.Box {}) { mut v => tube(s, mut v) }
         v.spacer("push", .Fill, .Fill)
         let here = s.screen is .Findings
         way_row(mut v, "new", "New check-up", "", here && s.choosing, !s.busy(), .Again)
@@ -58,27 +58,35 @@ priv fn visitor(s: State, mut v: ui.View<Msg>) {
     }
 }
 
-pub fn draw(s: State, mut v: ui.View<Msg>) {
+priv fn whole(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(paper()), color: .Some(ink()) })
-    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        rail(s, mut v)
-        let most = big(mut v, PAGE)
-        v.col("main", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 32.0, top: TOP, right: 28.0, bottom: 20.0 } }) { mut v =>
-            v.col("page", ui.Box { h: .Fill, gap: 14.0, max_w: most }) { mut v =>
-                if s.notice != "" {
-                    say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, match s.mood { .Good => well(), .Plain => ink(), .Bad => blood() })
-                    v.describe_live_polite()
-                }
-                match s.screen {
-                    .Findings => {
-                        visitor(s, mut v)
-                        findings(s, mut v)
+    v.stack("all", ui.Box { h: .Fill, style: root }) { mut v =>
+        // Before the rest, so what is lit up goes over it.
+        if s.tour is .Some(_) { shade(mut v) }
+        v.row("root", ui.Box { h: .Fill }) { mut v =>
+            rail(s, mut v)
+            let most = big(mut v, PAGE)
+            v.col("main", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 32.0, top: TOP, right: 28.0, bottom: 20.0 } }) { mut v =>
+                note(s, .Tube, mut v, .Start)
+                if is_tight(v.width(), v.height()) { note(s, .Finding, mut v, .Start) }
+                v.col("page", ui.Box { h: .Fill, gap: 14.0, max_w: most }) { mut v =>
+                    if s.notice != "" {
+                        say(mut v, "notice", s.notice, 13.0, ui.FACE_SEMIBOLD, match s.mood { .Good => well(), .Plain => ink(), .Bad => blood() })
+                        v.describe_live_polite()
                     }
-                    .Claude => claude(s, mut v)
-                    .Send => send_screen(s, mut v)
-                    .Connect => connect(s, mut v)
+                    match s.screen {
+                        .Findings => {
+                            visitor(s, mut v)
+                            findings(s, mut v)
+                        }
+                        .Claude => claude(s, mut v)
+                        .Send => send_screen(s, mut v)
+                        .Connect => connect(s, mut v)
+                    }
                 }
             }
         }
     }
 }
+
+pub fn draw(s: State, mut v: ui.View<Msg>) { if s.tour is .Some(n) { whole(example(s, n), mut v) } else { whole(s, mut v) } }

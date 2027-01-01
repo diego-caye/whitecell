@@ -1,0 +1,43 @@
+namespace whitecell_window
+
+test "the tour goes forwards, backwards and no further than its end" {
+    let s = State { tour: .Some(0) }
+    assert s.at(.Places) && !s.at(.Start)
+    // What is lit up leads to the next stop, and the rest does nothing.
+    s.step_on(.Repeat)
+    assert s.at(.Start)
+    s.step_on(.Stop)
+    assert s.at(.Start)
+    s.tour = .Some(STOPS - 1)
+    assert s.at(.Claude)
+    s.step_on(.Repeat)
+    assert s.at(.Claude)
+    assert !(State {}).at(.Places)
+}
+
+test "the example has a bit of everything and is not the user's" {
+    let s = State { user: "ana", typed: "C:\\mine" }
+    s.hunt.add("C:\\mine")
+    assert example(s, 0).choosing && example(s, 1).choosing && example(s, 1).hunt.spots.len() == 0
+    let e = example(s, 2)
+    assert !e.choosing && e.hunt.targets.len() == 1 && e.hunt.targets[0] != "C:\\mine" && e.typed == ""
+    assert e.hunt.count(.Published) == 2 && e.hunt.count(.Loose) == 1 && e.hunt.count(.Weak) == 2 && e.hunt.count(.Doubtful) == 1
+    assert e.open.len() == 0 && example(s, 3).open.contains(0) && example(s, 4).open.len() == 0
+    // The most urgent goes first: it is the one that opens.
+    assert e.hunt.groups[0].owner == whitecell.domain.Owner.Stripe
+    assert s.hunt.targets[0] == "C:\\mine"
+}
+
+test "the tour begins by itself only the first time" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let s = State {}
+        assert is_new(s)
+        // Who opens the window with a folder wants it checked now.
+        s.eager = true
+        assert !is_new(s)
+        s.eager = false
+        s.tour = .Some(0)
+        end_tour(mut s)
+        assert s.tour is .None && !is_new(s) && !is_new(State {})
+    }
+}

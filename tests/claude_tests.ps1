@@ -88,16 +88,22 @@ Test-That 'Claude Code problems are explained' {
 Test-That 'API problems are explained' {
     (Get-Failure @{ Status = 401; Text = '' }) -match 'not valid' -and (Get-Failure @{ Status = 529; Text = '' }) -match 'overloaded' -and
     (Get-Failure @{ Status = 400; Text = '{"error":{"message":"Your credit balance is too low"}}' }) -match 'credit' -and
+    (Get-Failure @{ Status = 429; Text = '{"error":{"type":"rate_limit_error","details":{"error_code":"enforced_spend_limit_reached"}}}' }) -match 'spending limit' -and
+    (Get-Failure @{ Status = 429; Text = '{"error":{"type":"rate_limit_error","message":"slow down"}}' }) -match 'Too many' -and
+    (Get-Failure @{ Status = 403; Text = '{"error":{"message":"Your region is not supported"}}' }) -match 'region' -and
+    (Get-Failure @{ Status = 413; Text = '' }) -match 'too much' -and
     (Get-Failure @{ Status = 400; Text = '{"error":{"message":"bad thing"}}' }) -match 'bad thing'
 }
 Test-That 'arguments reach a program whole' { (Format-Argument 'a "b" c\') -eq '"a \"b\" c\\"' -and (Format-Argument '') -eq '""' }
 
-# --- The whole way of an API key, against a server on this computer that only knows the invented key.
+# --- The whole way of an API key, against a server on this computer that only knows the invented key. It is as strict
+# as Anthropic's with what WhiteCell sends, going by its documentation: version 2026-10-21 and the 5.6 models.
 $Folder = Join-Path (Split-Path $PSScriptRoot) ".blood\claude-$PID"
 $KeyFile = Join-Path $Folder 'claude-key.bin'
 $port = 20000 + $PID % 20000
 $fake = Start-Job -ArgumentList $port, $invented, $answer {
     param($port, $good, $answer)
+    $asked = @{}
     $l = New-Object Net.HttpListener; $l.Prefixes.Add("http://127.0.0.1:$port/"); $l.Start()
     while ($true) {
         $c = $l.GetContext()
@@ -105,7 +111,25 @@ $fake = Start-Job -ArgumentList $port, $invented, $answer {
         if ($path -eq '/bye') { $c.Response.Close(); $l.Stop(); return }
         $body = if ($path -eq '/v1/models') { '{"data":[{"id":"claude-sonnet-5-6"},{"id":"claude-opus-5-6"}]}' }
             else { ConvertTo-Json -Compress -Depth 5 @{ stop_reason = 'end_turn'; content = @(@{ type = 'text'; text = $answer }) } }
-        if ($c.Request.Headers['x-api-key'] -cne $good) { $c.Response.StatusCode = 401; $body = '{"error":{"message":"invalid x-api-key"}}' }
+        $wrong = if ($c.Request.Headers['anthropic-version'] -ne '2026-10-21') { 'anthropic-version' }
+        if ($path -eq '/v1/messages') {
+            $q = ConvertFrom-Json (New-Object IO.StreamReader $c.Request.InputStream, ([Text.Encoding]::UTF8)).ReadToEnd()
+            $asked[$q.model]++
+            $known = 'model', 'max_tokens', 'system', 'messages', 'output_config', 'fallbacks'
+            $f = $q.output_config.format
+            if ($c.Request.HttpMethod -ne 'POST' -or $c.Request.ContentType -notlike 'application/json*') { $wrong = 'not JSON' }
+            foreach ($x in $q.PSObject.Properties.Name) { if ($x -notin $known) { $wrong = "$x`: Extra inputs are not permitted" } }
+            if ($q.fallbacks -and ($q.fallbacks -ne 'default' -or $c.Request.Headers['anthropic-beta'] -ne 'server-side-fallback-2026-07-01')) { $wrong = 'fallbacks' }
+            if (-not ($q.max_tokens -is [int]) -or $q.messages[0].role -ne 'user' -or -not $q.messages[0].content) { $wrong = 'messages' }
+            if ($f.type -ne 'json_schema' -or $f.schema.type -ne 'object' -or $f.schema.additionalProperties -ne $false -or $f.schema.properties.keys.items.additionalProperties -ne $false) { $wrong = 'output_config.format' }
+            if ($q.output_config.effort -and $q.output_config.effort -notin 'low', 'medium', 'high', 'xhigh', 'max') { $wrong = 'effort' }
+            if ($q.model -eq 'claude-spent') { $c.Response.StatusCode = 429; $body = '{"type":"error","error":{"type":"rate_limit_error","message":"Limit","details":{"error_code":"enforced_spend_limit_reached"}}}' }
+            if ($q.model -eq 'claude-busy' -and $asked['claude-busy'] -eq 1) { $c.Response.StatusCode = 529; $c.Response.Headers['retry-after'] = '0'; $body = '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}' }
+            if ($q.model -eq 'claude-shy') { $body = '{"stop_reason":"refusal","stop_details":{"category":"cyber"},"content":[]}' }
+        }
+        if ($path -eq '/asked') { $wrong = ''; $body = "$($asked['claude-spent']) $($asked['claude-busy'])" }
+        elseif ($wrong) { $c.Response.StatusCode = 400; $body = ConvertTo-Json -Compress @{ error = @{ type = 'invalid_request_error'; message = $wrong } } }
+        elseif ($c.Request.Headers['x-api-key'] -cne $good) { $c.Response.StatusCode = 401; $body = '{"error":{"message":"invalid x-api-key"}}' }
         $b = [Text.Encoding]::UTF8.GetBytes($body)
         $c.Response.OutputStream.Write($b, 0, $b.Length); $c.Response.Close()
     }
@@ -132,6 +156,14 @@ try {
     Test-That 'a question gets its verdicts' {
         $r = Invoke-Job (& $typed '' 'four plain words here')
         $r.ok -and $r.summary -eq 'Start with 2.' -and $r.keys.Count -eq 1 -and $r.keys[0].hurry -eq 'now' -and -not (ConvertTo-Json -Depth 5 $r).Contains('sk-ant')
+    }
+    Test-That 'a spent budget is told at once, a busy server is asked again and a refusal is explained' {
+        $p = & $typed '' 'four plain words here'
+        $Model = 'claude-spent'; $spent = Invoke-Job $p
+        $Model = 'claude-busy'; $busy = Invoke-Job $p
+        $Model = 'claude-shy'; $shy = Invoke-Job $p
+        $times = [Text.Encoding]::ASCII.GetString((Invoke-WebRequest "$Server/asked" -UseBasicParsing).Content)
+        -not $spent.ok -and $spent.text -match 'spending limit' -and $busy.ok -and -not $shy.ok -and $shy.text -eq $Declined -and $times -eq '1 2'
     }
     Test-That 'a damaged key is explained' { [IO.File]::WriteAllText($KeyFile, 'x'); (Invoke-Job (& $typed '' 'four plain words here')).text -match 'damaged' }
 } finally {

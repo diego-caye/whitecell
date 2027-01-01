@@ -1,0 +1,124 @@
+/// The tour: the way from choosing a folder to curing what was found, over an example. Each stop lights one part of
+/// the window up and says what it does and how. Nothing is read or sent meanwhile.
+namespace whitecell_window
+
+@derive(Copy, Eq, Show)
+pub enum Stop { Places, Start, Tube, Finding, Again, Claude }
+
+priv struct Talk { stop: Stop, title: str, text: str }
+
+pub const STOPS: u64 = 6
+
+priv fn talk(at: u64) -> Talk {
+    match at {
+        0 => Talk { stop: .Places, title: "Choose what to check", text: "One project, a folder or all your files. WhiteCell only reads them: it changes nothing, and nothing leaves this computer." }
+        1 => Talk { stop: .Start, title: "Start the check-up", text: "It opens each file and looks for forgotten keys and for lines of code that could let someone in. It also asks git which files it shares. A project takes seconds; all your files, a few minutes." }
+        2 => Talk { stop: .Tube, title: "See what is urgent", text: "This is an example. What was found settles in layers, with the most urgent at the bottom: the keys that git shares. Press a layer to see only what is in it." }
+        3 => Talk { stop: .Finding, title: "Cure it step by step", text: "Press a finding to see where it is and what to do. The key is never shown whole or saved: only how it begins and how it ends, so you can recognise it." }
+        4 => Talk { stop: .Again, title: "Check again", text: "Once you have made the changes, WhiteCell reads the same places again and tells you how many findings are cured." }
+        _ => Talk { stop: .Claude, title: "Ask Claude, if you want", text: "It says which findings look real and where to start. It gets [KEY] in the place of each key, and you see the whole text before it is sent. To connect your plan or an API key, open Claude on the left." }
+    }
+}
+
+/// Whether the tour is at this stop.
+pub fn State.at(s: State, stop: Stop) -> bool { if s.tour is .Some(n) { talk(n).stop == stop } else { false } }
+
+/// What the tour does with an action on the example, where nothing is real: what is lit up leads to the next stop.
+pub fn State.step_on(mut s: State, msg: Msg) {
+    let pressed = msg is .Pick || msg is .Home || msg is .Start || msg is .Only(_) || msg is .Open(_) || msg is .Choose(_) || msg is .Repeat
+    if s.tour is .Some(n) && pressed && n + 1 < STOPS { s.tour = .Some(n + 1) }
+}
+
+priv const SHOP: str = "C:\\projects\\my-shop"
+
+/// A made-up finding. Git shares the ones that are `.Published`.
+priv fn made_up(mut h: whitecell.domain.Hunt, owner: whitecell.domain.Owner, masked: str, file: str, line: u64, context: str, alarm: whitecell.domain.Alarm) {
+    let place: whitecell.domain.Place = if file == ".env" || file.ends_with(".yml") { .Settings } else { .Project }
+    h.keep(whitecell.domain.Spot {
+        id: h.next_id(), owner, masked: masked.clone(), path: "$SHOP\\$file", line, context: context.clone(), place, alarm
+        tracked: alarm is .Published, remote: if alarm is .Published { "https://github.com/me/my-shop" } else { "" }, sent: true
+    })
+}
+
+/// The window as it would be at stop `n`, with a made-up project.
+pub fn example(s: State, n: u64) -> State {
+    let out = State { tour: .Some(n), choosing: n < 2, choice: s.choice.clone(), now: s.now, user: s.user.clone() }
+    out.hunt.targets = [SHOP.clone()]
+    if n < 2 { return out }
+    made_up(mut out.hunt, .Stripe, "sk_live_…4Qa1", ".env", 3, "STRIPE_SECRET_KEY=[KEY]", .Published)
+    made_up(mut out.hunt, .Github, "ghp_…t7Wd", "docker-compose.yml", 12, "- GITHUB_TOKEN=[KEY]", .Published)
+    made_up(mut out.hunt, .Slack, "xoxb-…p2Ms", "notes\\to do.txt", 8, "slack for the orders: [KEY]", .Loose)
+    made_up(mut out.hunt, .BuiltQuery, "", "api\\orders.py", 41, "db.execute(f\"SELECT * FROM orders WHERE id = {order}\")", .Weak)
+    made_up(mut out.hunt, .RunsInput, "", "api\\labels.py", 17, "os.system(\"print-label \" + request.args[\"order\"])", .Weak)
+    made_up(mut out.hunt, .DebugOn, "", "app.py", 60, "app.run(debug=True)", .Doubtful)
+    out.hunt.who = YOU.clone()
+    out.hunt.files = 1284
+    out.hunt.read = 1284
+    out.hunt.ready = true
+    out.hunt.finished = true
+    out.hunt.took_ms = 1400
+    out.hunt.settle()
+    if n == 3 { let _ = out.open.insert(0) }
+    out
+}
+
+/// What darkens the rest of the window.
+pub fn shade(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.with_alpha(ink(), 0.5)), overlay: true })
+    v.col("shade", ui.Box { h: .Fill, style: st }) { mut v => v.decorative() }
+}
+
+/// A part of the window that the tour lights up at `stop`.
+pub fn lit(s: State, stop: Stop, mut v: ui.View<Msg>, key: str, b: ui.Box, body: (mut ui.View<Msg>) -> ()) {
+    let st = if s.at(stop) { v.style(ui.Style { bg: .Some(if stop is .Tube { tray() } else { paper() }), radius: 14.0, overlay: true, blocks_input: false }) } else { v.style(ui.Style {}) }
+    v.col(key, ui.Box { style: st, ..b }, body)
+}
+
+/// Whether what the tour says about a finding has to go over it, because there is no room under it.
+pub fn is_tight(w: f32, h: f32) -> bool { w < 1000.0 && h < 720.0 }
+
+/// What the tour says at `stop`. It takes no room: it goes over what is below.
+pub fn note(s: State, stop: Stop, mut v: ui.View<Msg>, side: ui.Justify) {
+    if s.tour is .None { return }
+    let n = s.tour ?? 0
+    let t = talk(n)
+    let wide = big(mut v, 360.0)
+    // The row is there at every stop, so nothing moves from one to the next.
+    v.row("note $stop", ui.Box { h: .Fixed { pt: 0.0 }, justify: side }) { mut v =>
+        if !s.at(stop) { return }
+        // A box is never taller than the one it is in, unless its height is fixed.
+        v.col("room", ui.Box { w: .Hug, h: .Fixed { pt: 400.0 }, pad: ui.Insets { top: 8.0 } }) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(paper()), radius: 14.0, pad: ui.Insets { left: 18.0, top: 16.0, right: 14.0, bottom: 14.0 }, overlay: true })
+            v.col("card", ui.Box { w: .Fixed { pt: wide }, gap: 8.0, style: st }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, .EndTour)
+                if n + 1 < STOPS { v.key(.Right, ui.Mods {}, .Tour(n + 1)) }
+                if n > 0 { v.key(.Left, ui.Mods {}, .Tour(n - 1)) }
+                say(mut v, "title", t.title, 17.0, HEAD, ink())
+                v.describe_heading()
+                say(mut v, "text", t.text, 13.5, ui.FACE_REGULAR, ink())
+                v.row("do", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                    say(mut v, "n", "${n + 1} of $STOPS", 12.5, ui.FACE_REGULAR, soft())
+                    if n + 1 < STOPS { push(mut v, "skip", "Skip", .Quiet, true, .EndTour) }
+                    if n > 0 { push(mut v, "back", "Back", .Plain, true, .Tour(n - 1)) }
+                    push(mut v, "next", if n + 1 < STOPS { "Next" } else { "Start using it" }, .Main, true, if n + 1 < STOPS { .Tour(n + 1) } else { .EndTour })
+                }
+            }
+        }
+    }
+}
+
+priv fn toured_file() -> str needs { std.sys.Env } { whitecell.app.join(whitecell.app.data_dir(), "toured") }
+
+/// Whether to begin with the tour: only for who has never used WhiteCell and has not asked for anything yet.
+pub fn is_new(s: State) -> bool needs { std.sys.Fs, std.sys.Env } {
+    s.pasts.len() == 0 && !s.eager && !(std.sys.Fs.exists(toured_file()) ?? true)
+}
+
+pub fn end_tour(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    s.tour = .None
+    let _ = try {
+        std.sys.Fs.make_dir_all(whitecell.app.data_dir())?
+        std.sys.write_text(toured_file(), "")?
+    }
+}

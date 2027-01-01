@@ -61,11 +61,14 @@ priv fn choosing(s: State, mut v: ui.View<Msg>) {
         v.row("two", ui.Box { gap: 48.0 }) { mut v =>
             v.col("new", ui.Box { gap: 14.0, max_w: most }) { mut v =>
                 say(mut v, "d", "It looks for keys and passwords left where others can find them, and for lines of code that could let someone in. It only reads: nothing is changed, and nothing leaves this computer.", 14.0, ui.FACE_REGULAR, soft())
-                places(s, mut v)
+                lit(s, .Places, mut v, "what", ui.Box {}) { mut v => places(s, mut v) }
+                note(s, .Places, mut v, .Start)
                 v.row("go", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    push(mut v, "start", "Start check-up", .Main, !s.busy() && (s.hunt.targets.len() > 0 || s.typed.trim() != ""), .Start)
+                    lit(s, .Start, mut v, "begin", ui.Box { w: .Hug }) { mut v => push(mut v, "start", "Start check-up", .Main, !s.busy() && (s.hunt.targets.len() > 0 || s.typed.trim() != ""), .Start) }
                     if s.hunt.targets.len() == 0 { push(mut v, "home", "Add my whole user folder", .Quiet, !s.busy(), .Home) }
+                    push(mut v, "tour", "Show me how it works", .Quiet, !s.busy(), .Tour(0))
                 }
+                note(s, .Start, mut v, .Start)
                 if s.task is .Folder { say(mut v, "wait", "Choose it in the Windows dialog that just opened.", 13.0, ui.FACE_REGULAR, soft()) }
                 if s.pasts.len() > 0 && !roomy {
                     v.spacer("gap", .Fill, .Fixed { pt: 4.0 })
@@ -127,12 +130,7 @@ priv fn spot_row(s: State, at: u64, mut v: ui.View<Msg>) {
 priv fn steps(s: State, i: u64, mut v: ui.View<Msg>) {
     let all = s.hunt.steps(i)
     v.col("steps", ui.Box { gap: 7.0 }) { mut v =>
-        for k in 0..all.len() {
-            v.row_ix(k, ui.Box { gap: 10.0 }) { mut v =>
-                if all.len() > 1 { v.row("n", ui.Box { w: .Fixed { pt: big(mut v, 14.0) } }) { mut v => tag(mut v, "t", "${k + 1}", 14.0, HEAD, ink()) } }
-                say(mut v, "t", all[k], 13.5, ui.FACE_REGULAR, ink())
-            }
-        }
+        for k in 0..all.len() { step(mut v, k, if all.len() > 1 { "${k + 1}" } else { "" }, all[k]) }
     }
 }
 
@@ -185,27 +183,31 @@ priv fn finding_row(s: State, i: u64, beside: Option<bool>, mut v: ui.View<Msg>)
 priv fn details(s: State, i: u64, mut v: ui.View<Msg>) {
     let g = s.hunt.groups[i]
     // Another key for each finding, so its details begin at the top.
-    v.scroll("about $i", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets { left: 32.0, top: 6.0, bottom: 16.0 } }) { mut v =>
-        v.col("h", ui.Box { gap: 6.0 }) { mut v =>
-            v.row("t", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                tag(mut v, "name", whitecell.domain.advice(g.owner).name, 21.0, HEAD, ink())
-                v.describe_heading()
-                let mark = s.hunt.mark(i)
-                if mark != "" { tag(mut v, "key", mark, 13.0, ui.FACE_MONO, soft()) }
+    v.scroll("about $i", ui.Box { h: .Fill, pad: ui.Insets { left: if s.tour is .Some(_) { 16.0 } else { 32.0 }, top: if s.tour is .Some(_) { 0.0 } else { 6.0 }, bottom: 16.0 } }) { mut v =>
+        // The part that the tour lights up needs a margin.
+        lit(s, .Finding, mut v, "all", ui.Box { gap: 16.0, pad: if s.tour is .Some(_) { ui.Insets.xy(16.0, 14.0) } else { ui.Insets.unset() } }) { mut v =>
+            v.col("h", ui.Box { gap: 6.0 }) { mut v =>
+                v.row("t", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    tag(mut v, "name", whitecell.domain.advice(g.owner).name, 21.0, HEAD, ink())
+                    v.describe_heading()
+                    let mark = s.hunt.mark(i)
+                    if mark != "" { tag(mut v, "key", mark, 13.0, ui.FACE_MONO, soft()) }
+                }
+                v.row("k", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    dot(mut v, "dot", tone(g.alarm), 9.0)
+                    say(mut v, "t", whitecell.domain.alarm_label(g.alarm, 1), 13.0, ui.FACE_REGULAR, soft())
+                }
             }
-            v.row("k", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                dot(mut v, "dot", tone(g.alarm), 9.0)
-                say(mut v, "t", whitecell.domain.alarm_label(g.alarm, 1), 13.0, ui.FACE_REGULAR, soft())
+            if g.judged is .Some(j) {
+                let quote = v.style(ui.Style { bg: .Some(tray()), radius: 14.0, pad: ui.Insets.xy(16.0, 13.0) })
+                v.col("says", ui.Box { gap: 3.0, style: quote }) { mut v =>
+                    say(mut v, "w", "${j.by}: ${whitecell.domain.verdict_words(j)}", 14.0, HEAD, ink())
+                    if j.reason != "" { say(mut v, "t", j.reason, 13.5, ui.FACE_REGULAR, ink()) }
+                }
             }
+            cure(s, i, mut v)
         }
-        if g.judged is .Some(j) {
-            let quote = v.style(ui.Style { bg: .Some(tray()), radius: 14.0, pad: ui.Insets.xy(16.0, 13.0) })
-            v.col("says", ui.Box { gap: 3.0, style: quote }) { mut v =>
-                say(mut v, "w", "${j.by}: ${whitecell.domain.verdict_words(j)}", 14.0, HEAD, ink())
-                if j.reason != "" { say(mut v, "t", j.reason, 13.5, ui.FACE_REGULAR, ink()) }
-            }
-        }
-        cure(s, i, mut v)
+        note(s, .Finding, mut v, .Start)
     }
 }
 
@@ -220,7 +222,13 @@ priv fn section(s: State, a: whitecell.domain.Alarm, rows: [u64], roomy: bool, s
             }
             say(mut v, "why", whitecell.domain.alarm_reason(a), 13.0, ui.FACE_REGULAR, soft())
         }
-        for i in rows { finding_row(s, i, if roomy { .Some(shown == Option<u64>.Some(i)) } else { .None }, mut v) }
+        for i in rows {
+            let beside: Option<bool> = if roomy { .Some(shown == Option<u64>.Some(i)) } else { .None }
+            if i == 0 && !roomy && s.tour is .Some(_) {
+                lit(s, .Finding, mut v, "first", ui.Box {}) { mut v => finding_row(s, i, beside, mut v) }
+                if !is_tight(v.width(), v.height()) { note(s, .Finding, mut v, .Start) }
+            } else { finding_row(s, i, beside, mut v) }
+        }
     }
 }
 
@@ -257,12 +265,14 @@ priv fn results(s: State, mut v: ui.View<Msg>) {
             title(mut v, headline(s))
             if s.task is .Hunt { push(mut v, "stop", "Stop", .Plain, true, .Stop) }
             if s.hunt.done {
-                push(mut v, "again", "Check again", if s.hunt.unjudged().len() > 0 { .Quiet } else { .Plain }, !s.busy(), .Repeat)
+                lit(s, .Again, mut v, "once more", ui.Box { w: .Hug }) { mut v => push(mut v, "again", "Check again", if s.hunt.unjudged().len() > 0 { .Quiet } else { .Plain }, !s.busy(), .Repeat) }
                 if s.hunt.groups.len() > 0 { push(mut v, "save", "Save report", .Plain, !s.busy(), .Save) }
                 if s.task is .Ask { push(mut v, "stop", "Cancel question", .Plain, true, .Stop) }
-                else if s.hunt.unjudged().len() > 0 { push(mut v, "ask", "Ask Claude", if s.hunt.to_cure() > 0 { .Main } else { .Quiet }, !s.busy(), .Go(.Send)) }
+                else if s.hunt.unjudged().len() > 0 { lit(s, .Claude, mut v, "opinion", ui.Box { w: .Hug }) { mut v => push(mut v, "ask", "Ask Claude", if s.hunt.to_cure() > 0 { .Main } else { .Quiet }, !s.busy(), .Go(.Send)) } }
             }
         }
+        note(s, .Again, mut v, .End)
+        note(s, .Claude, mut v, .End)
         say(mut v, "tally", "$by${tally(s)}$when", 13.0, ui.FACE_REGULAR, soft())
         if s.hunt.done && s.hunt.cured > 0 { say(mut v, "cured", "${whitecell.domain.counted(s.hunt.cured, "finding", "findings")} cured since the check-up before this one.", 13.0, ui.FACE_SEMIBOLD, well()) }
     }

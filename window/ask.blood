@@ -119,11 +119,39 @@ priv fn by_plan(s: State, mut v: ui.View<Msg>) {
     told(s, mut v)
 }
 
+priv const TOKEN_COMMAND: str = "claude setup-token"
+priv const TOKEN_NAME: str = "CLAUDE_CODE_OAUTH_TOKEN"
+
+/// A text to take to another window.
+priv fn taken(s: State, mut v: ui.View<Msg>, key: str, text: str, from: f32 = 0.0) {
+    v.row(key, ui.Box { gap: 8.0, align: .Center, pad: ui.Insets { left: from } }) { mut v =>
+        code(mut v, "t", text)
+        push(mut v, "copy", if s.copied == text { "Copied" } else { "Copy" }, .Plain, true, .Copy { text: text.clone() })
+    }
+}
+
+/// How to use the plan without leaving Claude Code signed in.
+priv fn with_token(s: State, mut v: ui.View<Msg>) {
+    v.col("token", ui.Box { gap: 8.0 }) { mut v =>
+        say(mut v, "t", "With a token, instead of signing in", 14.0, HEAD, ink())
+        // Where the text of a step begins.
+        let from = big(mut v, 14.0) + 10.0
+        step(mut v, 1, "1", "In a terminal, run this. Your browser opens: accept there.")
+        taken(s, mut v, "run", TOKEN_COMMAND, from)
+        step(mut v, 2, "2", "The terminal shows the token once. Copy it: it lasts a year.")
+        step(mut v, 3, "3", "Open the Windows variables. In the upper list press New, and give it this name and the token as its value. Any program you run can read it there.")
+        taken(s, mut v, "name", TOKEN_NAME, from)
+        v.row("at", ui.Box { pad: ui.Insets { left: from } }) { mut v => push(mut v, "open", "Open the Windows variables", .Plain, true, .OpenVariables) }
+        step(mut v, 4, "4", "Close WhiteCell, open it again and press Test it here.")
+    }
+}
+
 /// The choices that go with the plan, and what to know about it.
 priv fn about_plan(s: State, mut v: ui.View<Msg>) {
     models(s, ["opus", "sonnet", "haiku"], mut v)
     limits(s, mut v)
-    say(mut v, "note", "Claude Code signs in by itself, in its own window. WhiteCell never sees your account or your token, and does not keep them: Anthropic does not let other programs do that. If you prefer a token, run \"claude setup-token\" in a terminal and save the result in the Windows variable CLAUDE_CODE_OAUTH_TOKEN.", 12.5, ui.FACE_REGULAR, soft())
+    if s.code != "" && s.sign != "token" { with_token(s, mut v) }
+    say(mut v, "note", if s.sign == "token" { "WhiteCell does not read the token or keep it: only Claude Code uses it. Whoever has it can spend your plan, so treat it as a password." } else { "WhiteCell never sees your account or your token, and does not keep them: Anthropic does not let other programs do that." }, 12.5, ui.FACE_REGULAR, soft())
 }
 
 priv fn secret(s: State, mut v: ui.View<Msg>, name: str, which: Secret) {
@@ -237,10 +265,7 @@ priv fn recipe(s: State, mut v: ui.View<Msg>, key: str, name: str, about: str, t
     v.col(key, ui.Box { gap: 6.0, pad: ui.Insets { top: 10.0 } }) { mut v =>
         say(mut v, "n", name, 16.0, HEAD, ink())
         say(mut v, "a", about, 13.0, ui.FACE_REGULAR, soft())
-        v.row("c", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            code(mut v, "t", text)
-            push(mut v, "copy", if s.copied == text { "Copied" } else { "Copy" }, .Plain, true, .Copy { text: text.clone() })
-        }
+        taken(s, mut v, "c", text)
     }
 }
 

@@ -79,5 +79,12 @@ pub fn open_page(page: str) needs { std.sys.Process, std.sys.Env } {
     let _ = run_apart(cmd, "")
 }
 
+/// Opens Windows' own window for the variables of the user's account.
+pub fn open_variables() needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command("${system()}\\rundll32.exe")
+    cmd.args = ["sysdm.cpl,EditEnvironmentVariables"]
+    let _ = run_apart(cmd, "")
+}
+
 /// Puts text in the clipboard.
 pub fn copy(text: str) needs { std.sys.Process, std.sys.Env } { let _ = run_apart(std.sys.command("${system()}\\clip.exe"), text) }

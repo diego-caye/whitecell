@@ -207,7 +207,8 @@ function New-Reply([bool]$ok, [string]$text) {
 
 # --- With an API key.
 
-function Test-NoCredit([string]$text) { $text -match 'credit_balance_exhausted|credit balance is too low|spend_limit_exceeded' }
+# Anthropic answers a spent budget with 400, 402 or 429, and waiting does not help.
+function Test-NoCredit([string]$text) { $text -match '"(billing_error|credit_balance_exhausted|enforced_spend_limit_reached|spend_limit_exceeded)"|credit balance is too low' }
 
 function Invoke-Claude([string]$method, [string]$path, [string]$key, [string]$body, [bool]$fallback) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -216,7 +217,8 @@ function Invoke-Claude([string]$method, [string]$path, [string]$key, [string]$bo
     $handler.AllowAutoRedirect = $false
     $handler.UseCookies = $false
     $client = New-Object Net.Http.HttpClient $handler
-    $client.Timeout = [TimeSpan]::FromMinutes(5)
+    # The whole answer comes at once, and a long one with the more careful models takes minutes.
+    $client.Timeout = [TimeSpan]::FromMinutes(10)
     try {
         for ($try = 1; ; $try++) {
             $q = New-Object Net.Http.HttpRequestMessage ((New-Object Net.Http.HttpMethod $method), "$Server$path")
@@ -241,14 +243,15 @@ function Invoke-Claude([string]$method, [string]$path, [string]$key, [string]$bo
 function Get-Failure($r) {
     if ($r.Status -eq 401) { return 'That API key is not valid or was deleted. Create another and paste it here.' }
     if ($r.Status -eq 402 -or (Test-NoCredit $r.Text)) { return 'The account of that API key has no credit left or reached its spending limit.' }
-    switch ($r.Status) {
-        403 { return 'This API key is not allowed to use that model.' }
-        404 { return 'This API key does not have that model. Choose another one.' }
-        429 { return 'Too many questions in a row. Try again later.' }
-    }
     if ($r.Status -ge 500) { return 'Claude is overloaded or down. Try again later.' }
     $why = try { "$((ConvertFrom-Json $r.Text).error.message)" } catch { '' }
     if ($why.Length -gt 300) { $why = $why.Substring(0, 300) }
+    switch ($r.Status) {
+        403 { return "This API key is not allowed to do that. $why".Trim() }
+        404 { return 'This API key does not have that model. Choose another one.' }
+        413 { return 'That is too much for one question. Leave some findings out.' }
+        429 { return 'Too many questions in a row. Try again later.' }
+    }
     "Claude rejected the question (error $($r.Status)). $why".Trim()
 }
 
