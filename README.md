@@ -17,7 +17,10 @@ The pictures are of an invented bakery with made-up keys. [Make it yourself](#tr
 
 If you want, an AI helps you tell real problems from harmless ones without ever seeing a key: Claude from the window, with [your own subscription](#use-your-claude-subscription) or an API key, or [any assistant that speaks MCP](#for-other-ais-and-the-console).
 
-This is an early version, and there is no ready-made download: [build it](#build-it) from the source.
+**[Download WhiteCell](https://github.com/diego-caye/whitecell/releases/latest)** for 64-bit Windows, unzip it wherever you like and open `WhiteCell.exe`. There is nothing to install.
+
+- This is an early version and it is not signed, so Windows may warn you the first time. If you would rather not trust the download, [build it](#build-it) from the source.
+- If Windows says that `VCRUNTIME140.dll` is missing, install Microsoft's [Visual C++ Redistributable](https://aka.ms/vc14/vc_redist.x64.exe). Most PCs already have it.
 
 ## Does it work?
 
@@ -198,7 +201,7 @@ blood build whitecell.main -o bin\whitecell.exe      # the commands and the MCP 
 
 On Linux, with `clang` and `lld` installed, only the second: `blood build whitecell.main -o whitecell`.
 
-Keep the `scripts` and `bin` folders next to `WhiteCell.exe`. To use it on another computer, also put the 64-bit `vcruntime140.dll` from the Visual C++ Redistributable next to each program; without it, they do not start on a freshly installed Windows.
+Keep the `scripts` and `bin` folders next to `WhiteCell.exe`. On another computer they need the Visual C++ Redistributable, which a freshly installed Windows does not have.
 
 ### How the code is ordered
 
