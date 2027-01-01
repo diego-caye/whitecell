@@ -228,3 +228,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\claude_tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\commands_tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\hidden_tests.ps1
 ```
+
+## License
+
+[MIT](LICENSE): use it, change it and share it, as long as you keep the notice.
