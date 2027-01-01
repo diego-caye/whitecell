@@ -7,7 +7,7 @@ priv fn rest(args: Vec<str>, from: u64) -> Vec<str> {
     out
 }
 
-priv fn job(args: Vec<str>) -> u8 needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } {
+priv fn job(args: Vec<str>) -> u8 needs { whitecell.app.Cloud, whitecell.app.Jobs, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     if args.len() < 5 { return 2 }
     let out = args[2].clone()
     try {

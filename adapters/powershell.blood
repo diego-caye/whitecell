@@ -4,15 +4,21 @@ namespace whitecell.adapters
 priv const SECOND: u64 = 1000000000
 /// The longest a script may take: a person can be signing in.
 priv const LONGEST_SCRIPT: u64 = 900
+/// The most this program may be told on its standard input: a key and a password, with room to spare.
+priv const MOST_TYPED: u64 = 65536
 
-/// Runs one of the program's PowerShell scripts, which reads this program's standard input, and leaves what
+/// Runs one of the program's PowerShell scripts, which gets what came in this program's standard input, and leaves what
 /// it printed in `out`. Stops it if the program it works for, `parent`, is gone.
-pub fn run_script(script: str, args: Vec<str>, out: str, parent: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+pub fn run_script(script: str, args: Vec<str>, out: str, parent: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
     let cmd = std.sys.command("$root\\System32\\WindowsPowerShell\\v1.0\\powershell.exe")
     cmd.args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", whitecell.app.join(whitecell.app.join(whitecell.app.home(), "scripts"), script)]
     for a in args { cmd.args.push(a.clone()) }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let typed = std.sys.Stdio.read_all_bytes(MOST_TYPED)?
+    // With any stream inherited, Windows would show a console window for the script.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let _ = try std.sys.IoChild.write_all(mut child, typed)
+    std.sys.IoChild.close_stdin(mut child)
     let said = std.bytes.Bytes.new()
     let began = std.sys.Clock.now()
     loop {

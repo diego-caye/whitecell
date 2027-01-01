@@ -211,4 +211,5 @@ blood test
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\layers_tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\claude_tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\commands_tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\hidden_tests.ps1
 ```
